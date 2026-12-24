@@ -683,6 +683,49 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
 
 
 
+
+void test_vu_micro_transfer_and_indexed_data_ops() {
+    pcsx360::VectorUnit vu(false);
+    const pcsx360::VuVector source{{0x3F800000U, 0x40000000U, 0xABCD1234U, 0x40800000U}};
+    check(vu.write_data128(0x20U, source), "VU LQI source vector is stored in data memory");
+    vu.set_vi(1U, 2U);
+
+    std::array<std::uint8_t, 48> program{};
+    const std::uint32_t lqi = (60U << 25U) | 60U | (13U << 6U) |
+                              (3U << 16U) | (1U << 11U) | (15U << 21U);
+    const std::uint32_t move = (60U << 25U) | 60U | (12U << 6U) |
+                               (4U << 16U) | (3U << 11U) | (15U << 21U);
+    const std::uint32_t mr32 = (60U << 25U) | 61U | (12U << 6U) |
+                               (5U << 16U) | (3U << 11U) | (15U << 21U);
+    const std::uint32_t mtir = (60U << 25U) | 60U | (15U << 6U) |
+                               (6U << 16U) | (3U << 11U) | (2U << 21U);
+    store_le32(program, 0U, lqi);
+    store_le32(program, 4U, 0U);
+    store_le32(program, 8U, move);
+    store_le32(program, 12U, 0U);
+    store_le32(program, 16U, mr32);
+    store_le32(program, 20U, 0U);
+    store_le32(program, 24U, mtir);
+    store_le32(program, 28U, 0U);
+    store_le32(program, 32U, 0U);
+    store_le32(program, 36U, 0x40000000U);
+    store_le32(program, 40U, 0U);
+    store_le32(program, 44U, 0U);
+    check(vu.load_micro_program(program), "VU indexed-load and register-transfer microprogram loads");
+    for (unsigned int cycle = 0; cycle < 6U; ++cycle)
+        (void)vu.step_micro();
+
+    check(vu.vi(1U) == 3U,
+          "LQI increments its base VI register after loading");
+    check(vu.vf(3U).lane == source.lane && vu.vf(4U).lane == source.lane,
+          "LQI and MOVE transfer all selected vector lanes");
+    check(vu.vf(5U).lane == std::array<std::uint32_t, 4>{
+              source.lane[1], source.lane[2], source.lane[3], source.lane[0]},
+          "MR32 rotates the source vector by one lane");
+    check(vu.vi(6U) == 0x1234U,
+          "MTIR extracts the selected VF lane into a VI register");
+}
+
 void test_vu_micro_lowerop_integer_decode() {
     pcsx360::VectorUnit vu(false);
     vu.set_vi(1U, 7U);
@@ -1429,6 +1472,7 @@ int main() {
     test_guest_runner_continues_through_bios_exception_vector();
     test_vu_macro_and_micro_execution();
     test_vu_micro_lowerop_integer_decode();
+    test_vu_micro_transfer_and_indexed_data_ops();
     test_vu_micro_branch_delay_and_immediate_issue();
     test_ee_bc2_condition_uses_vpu_status_bit();
     test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
