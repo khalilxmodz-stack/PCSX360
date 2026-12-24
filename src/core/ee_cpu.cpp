@@ -1421,7 +1421,7 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
         case 0x06: write_reg32_sign_extended(rd,static_cast<std::uint32_t>(rhs)>>(lhs&31U)); return EeStepStatus::Executed;
         case 0x07: write_reg32_sign_extended(rd,static_cast<std::uint32_t>(static_cast<std::int32_t>(rhs)>>(lhs&31U))); return EeStepStatus::Executed;
         case 0x08: if(in_delay_slot) return exception(EeExceptionCode::ReservedInstruction); schedule_branch(static_cast<std::uint32_t>(lhs)); return EeStepStatus::Executed;
-        case 0x09: if(in_delay_slot) return exception(EeExceptionCode::ReservedInstruction); write_reg64(rd==0U?31U:rd,static_cast<std::uint64_t>(instruction_pc)+8U); schedule_branch(static_cast<std::uint32_t>(lhs)); return EeStepStatus::Executed;
+        case 0x09: if(in_delay_slot) return exception(EeExceptionCode::ReservedInstruction); write_reg64(rd,static_cast<std::uint64_t>(instruction_pc)+8U); schedule_branch(static_cast<std::uint32_t>(lhs)); return EeStepStatus::Executed;
         case 0x0C: return exception(EeExceptionCode::Syscall);
         case 0x0D: return exception(EeExceptionCode::Breakpoint);
         case 0x0F: return EeStepStatus::Executed; // SYNC
