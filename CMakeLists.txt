@@ -31,7 +31,8 @@ else()
         # The source-derived PCSX2 comparison is enabled when the pinned
         # reference source has been checked out (host CI does this explicitly).
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/R5900OpcodeTables.cpp"
-           AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/MMI.cpp")
+           AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/MMI.cpp"
+           AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/R5900OpcodeImpl.cpp")
             find_package(Python3 REQUIRED COMPONENTS Interpreter)
             add_executable(pcsx360_mmi_probe tests/differential/mmi_probe.cpp)
             target_link_libraries(pcsx360_mmi_probe PRIVATE pcsx360_core)
@@ -80,6 +81,19 @@ else()
                 COMMAND ${Python3_EXECUTABLE}
                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/differential/compare_pcsx2_ee_branches.py
                         $<TARGET_FILE:pcsx360_ee_branch_probe>
+                        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2
+            )
+
+            add_executable(pcsx360_ee_memory_probe
+                tests/differential/ee_memory_probe.cpp
+            )
+            target_link_libraries(pcsx360_ee_memory_probe PRIVATE pcsx360_core)
+            target_compile_options(pcsx360_ee_memory_probe PRIVATE -Wall -Wextra -Wpedantic)
+            add_test(
+                NAME pcsx360-r5900-memory-pcsx2-differential
+                COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/differential/compare_pcsx2_memory.py
+                        $<TARGET_FILE:pcsx360_ee_memory_probe>
                         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2
             )
         endif()
