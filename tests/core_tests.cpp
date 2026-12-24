@@ -714,7 +714,7 @@ void test_cop1_accumulator_rounding_and_exceptions() {
     check((cpu.fcr31() & (1U << 15U)) != 0U &&
           (cpu.fcr31() & (1U << 5U)) != 0U,
           "FCR31 records divide-by-zero cause and sticky flag");
-}
+
     cpu.reset(0U);
     cpu.set_reg(1U, 16777217U);
     (void)memory.write32(0U, encode_cop1_move(4U, 1U, 1U)); // MTC1 integer bits to f1
