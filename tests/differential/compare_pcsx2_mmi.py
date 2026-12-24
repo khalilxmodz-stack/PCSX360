@@ -277,10 +277,10 @@ def ref_result(name: str, rs_lo: int, rs_hi: int, rt_lo: int, rt_hi: int) -> tup
         raise RuntimeError(f"No Python reference implemented for {name}")
 
     bits = 8 if name in ("PADDB", "PSUBB", "PCGTB", "PADDSB", "PSUBSB",
-                         "PCEQB", "PADDUB", "PSUBUB", "PEXT LB", "PPACB", "PEXTUB") else (
+                         "PCEQB", "PADDUB", "PSUBUB", "PEXTLB", "PPACB", "PEXTUB") else (
            16 if name in ("PADDH", "PSUBH", "PCGTH", "PMAXH", "PADDSH", "PSUBSH",
                           "PCEQH", "PMINH", "PADDUH", "PSUBUH", "PABSH", "PADSBH",
-                          "PEXT LH", "PPACH", "PEXTUH", "PINTH", "PEXEH", "PREVH",
+                          "PEXTLH", "PPACH", "PEXTUH", "PINTH", "PEXEH", "PREVH",
                           "PINTEH", "PEXCH", "PCPYH") else 32)
     packed = pack(out, bits)
     return packed & MASK64, (packed >> 64) & MASK64
