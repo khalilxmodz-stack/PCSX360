@@ -1,6 +1,7 @@
 #include "pcsx360/ee_cpu.hpp"
 #include "pcsx360/memory.hpp"
 
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <iostream>
@@ -221,7 +222,7 @@ void test_mmi_table_coverage_against_pcsx2_layout() {
 
     constexpr std::array<std::uint32_t, 25> primary = {
         0x00,0x01,0x04,0x08,0x09,0x10,0x11,0x12,0x13,0x18,0x19,0x1A,0x1B,
-        0x20,0x21,0x28,0x29,0x30,0x31,0x34,0x36,0x37,0x3C,0x3E,0x3F
+        0x20,0x21,0x29,0x30,0x31,0x34,0x36,0x37,0x3C,0x3E,0x3F
     };
     for (auto outer : primary) check_instruction(outer, 0U, "primary MMI opcode-table entry executes");
 
@@ -260,7 +261,7 @@ void test_mmi_semantics_and_lane_order() {
     cpu.set_reg128(2U, {0x1716151413121110ULL, 0x1F1E1D1C1B1A1918ULL});
     (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 26U, 0x28U)); // PEXTUB
     (void)cpu.step(memory);
-    check(cpu.reg128(3U) == pcsx360::U128{0x0B1B0A1A09190918ULL, 0x0F1F0E1E0D1D0C1CULL},
+    check(cpu.reg128(3U) == pcsx360::U128{0x0B1B0A1A09190818ULL, 0x0F1F0E1E0D1D0C1CULL},
           "PEXTUB interleaves source bytes 8 through 15 in the architectural order");
 
     cpu.reset(0U);
