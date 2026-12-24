@@ -126,6 +126,8 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     // Enable the EE, FPU and VU coprocessor access bits for the initial kernel state.
     cp0_[kCp0Status] = kStatusCU0 | kStatusCU1 | kStatusCU2;
     cp0_[15] = 0x00002E20U; // Processor ID / revision (development placeholder).
+    cp0_[1] = 47U; // Random starts at the last EE TLB slot; Wired defaults to zero.
+    tlb_translation_enabled_ = false;
     pc_ = entry_point;
     next_pc_ = entry_point + 4U;
     cycles_ = 0;
@@ -174,6 +176,14 @@ std::uint64_t EeCpu::lo() const noexcept { return lo_.lo; }
 
 std::uint32_t EeCpu::cp0(std::size_t index) const noexcept {
     return index < cp0_.size() ? cp0_[index] : 0;
+}
+
+void EeCpu::set_tlb_translation_enabled(bool enabled) noexcept {
+    tlb_translation_enabled_ = enabled;
+}
+
+bool EeCpu::tlb_translation_enabled() const noexcept {
+    return tlb_translation_enabled_;
 }
 
 void EeCpu::set_interrupt_line(unsigned int line, bool asserted) noexcept {
@@ -235,7 +245,8 @@ void EeCpu::annul_delay_slot() noexcept {
 }
 
 void EeCpu::raise_exception(EeExceptionCode code, std::uint32_t instruction_pc,
-                            bool in_delay_slot, std::uint32_t bad_address) noexcept {
+                            bool in_delay_slot, std::uint32_t bad_address,
+                            bool tlb_refill) noexcept {
     const std::uint32_t status = cp0_[kCp0Status];
     const bool already_exl = (status & kStatusEXL) != 0U;
     cp0_[kCp0Cause] = (cp0_[kCp0Cause] & ~(kCauseExcMask | kCauseBD)) |
@@ -245,16 +256,77 @@ void EeCpu::raise_exception(EeExceptionCode code, std::uint32_t instruction_pc,
         if (in_delay_slot)
             cp0_[kCp0Cause] |= kCauseBD;
     }
-    if (code == EeExceptionCode::AddressLoad || code == EeExceptionCode::AddressStore)
+    if (code == EeExceptionCode::AddressLoad || code == EeExceptionCode::AddressStore ||
+        code == EeExceptionCode::TlbLoad || code == EeExceptionCode::TlbStore ||
+        code == EeExceptionCode::TlbModification)
         cp0_[kCp0BadVAddr] = bad_address;
 
     cp0_[kCp0Status] |= kStatusEXL;
-    const std::uint32_t vector = (status & kStatusBEV) != 0U ? 0xBFC00380U : 0x80000180U;
+    const bool use_refill_vector = tlb_refill && !already_exl;
+    const std::uint32_t vector = (status & kStatusBEV) != 0U
+        ? (use_refill_vector ? 0xBFC00200U : 0xBFC00380U)
+        : (use_refill_vector ? 0x80000000U : 0x80000180U);
     pc_ = vector;
     next_pc_ = vector + 4U;
     branch_delay_pending_ = false;
     last_exception_ = code;
     ++exception_count_;
+}
+
+void EeCpu::raise_translation_exception(EeExceptionCode code, std::uint32_t virtual_address,
+                                         std::uint32_t instruction_pc, bool in_delay_slot,
+                                         bool refill) noexcept {
+    cp0_[kCp0BadVAddr] = virtual_address;
+    cp0_[10] = (cp0_[10] & 0x000000FFU) | (virtual_address & 0xFFFFE000U);
+    cp0_[4] = (cp0_[4] & 0xFF80000FU) | ((virtual_address >> 9U) & 0x007FFFF0U);
+    raise_exception(code, instruction_pc, in_delay_slot, virtual_address, refill);
+}
+
+bool EeCpu::translate_address(std::uint32_t virtual_address, bool write,
+                              std::uint32_t& physical_address,
+                              EeExceptionCode& failure, bool& refill) const noexcept {
+    // KSEG0 and KSEG1 are direct-mapped, independent of the TLB enable switch.
+    if (!tlb_translation_enabled_ ||
+        (virtual_address >= 0x80000000U && virtual_address < 0xC0000000U)) {
+        physical_address = virtual_address & Ps2Memory::kPhysicalAddressMask;
+        refill = false;
+        return true;
+    }
+
+    const std::uint32_t asid = cp0_[10] & 0xFFU;
+    for (const TlbEntry& entry : tlb_) {
+        const std::uint32_t page_mask = entry.page_mask & 0x01FFE000U;
+        const std::uint32_t pair_mask = page_mask | 0x1FFFU;
+        const bool global = (entry.entry_lo0 & 1U) != 0U && (entry.entry_lo1 & 1U) != 0U;
+        if ((entry.entry_hi & ~pair_mask) != (virtual_address & ~pair_mask) ||
+            (!global && (entry.entry_hi & 0xFFU) != asid))
+            continue;
+
+        const std::uint32_t page_size = (pair_mask + 1U) >> 1U;
+        const bool odd_page = (virtual_address & page_size) != 0U;
+        const std::uint32_t entry_lo = odd_page ? entry.entry_lo1 : entry.entry_lo0;
+        if ((entry_lo & 0x2U) == 0U) {
+            failure = write ? EeExceptionCode::TlbStore : EeExceptionCode::TlbLoad;
+            refill = false;
+            return false;
+        }
+        if (write && (entry_lo & 0x4U) == 0U) {
+            failure = EeExceptionCode::TlbModification;
+            refill = false;
+            return false;
+        }
+
+        const std::uint32_t page_offset = virtual_address & (page_size - 1U);
+        const std::uint32_t pfn = (entry_lo >> 6U) & 0x000FFFFFU;
+        const std::uint32_t physical_base = (pfn << 12U) & ~(page_size - 1U);
+        physical_address = (physical_base | page_offset) & Ps2Memory::kPhysicalAddressMask;
+        refill = false;
+        return true;
+    }
+
+    failure = write ? EeExceptionCode::TlbStore : EeExceptionCode::TlbLoad;
+    refill = true;
+    return false;
 }
 
 void EeCpu::update_tlb_probe() noexcept {
@@ -263,9 +335,9 @@ void EeCpu::update_tlb_probe() noexcept {
     cp0_[0] = 0x80000000U;
     for (std::size_t i = 0; i < tlb_.size(); ++i) {
         const TlbEntry& entry = tlb_[i];
-        const std::uint32_t mask = entry.page_mask | 0x1FFFU;
+        const std::uint32_t pair_mask = (entry.page_mask & 0x01FFE000U) | 0x1FFFU;
         const bool global = (entry.entry_lo0 & 1U) != 0U && (entry.entry_lo1 & 1U) != 0U;
-        if ((entry.entry_hi & ~mask) == (vpn & ~mask) &&
+        if ((entry.entry_hi & ~pair_mask) == (vpn & ~pair_mask) &&
             (global || (entry.entry_hi & 0xFFU) == asid)) {
             cp0_[0] = static_cast<std::uint32_t>(i);
             return;
@@ -289,11 +361,27 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
             cp0_[0] = value & 0x8000003FU;
             break;
         case 1: // Random is hardware-owned.
-            break;
         case 8: // BadVAddr is hardware-owned.
+            break;
+        case 2: // EntryLo0
+        case 3: // EntryLo1
+            cp0_[rd] = value & 0x03FFFFFFU;
+            break;
+        case 4: // Context: preserve implementation-defined PTEBase on writes.
+            cp0_[4] = (value & 0xFF800000U) | (cp0_[4] & 0x007FFFF0U);
+            break;
+        case 5: // PageMask only exposes the architecturally defined mask bits.
+            cp0_[5] = value & 0x01FFE000U;
+            break;
+        case 6: // Wired bounds the Random replacement interval.
+            cp0_[6] = std::min(value & 0x3FU, 47U);
+            cp0_[1] = 47U;
             break;
         case 9: // Count
             cp0_[9] = value;
+            break;
+        case 10: // EntryHi: VPN2 plus ASID.
+            cp0_[10] = value & 0xFFFFE0FFU;
             break;
         case 11: // Compare clears the timer interrupt.
             cp0_[11] = value;
@@ -345,7 +433,12 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
         const std::uint32_t index = (kFn(instruction) == 0x02U ? cp0_[0] : cp0_[1]) & 0x3FU;
         if (index >= tlb_.size())
             break;
-        tlb_[index] = {cp0_[5], cp0_[10], cp0_[2], cp0_[3]};
+        tlb_[index] = {
+            cp0_[5] & 0x01FFE000U,
+            cp0_[10] & 0xFFFFE0FFU,
+            cp0_[2] & 0x03FFFFFFU,
+            cp0_[3] & 0x03FFFFFFU
+        };
         return EeStepStatus::Executed;
     }
     case 0x08: // TLBP
@@ -1198,8 +1291,18 @@ EeStepStatus EeCpu::execute_memory(Ps2Memory& memory, std::uint32_t instruction,
     const std::uint32_t opcode = kOp(instruction);
     const std::uint32_t base = kRs(instruction);
     const std::uint32_t target = kRt(instruction);
-    const std::uint32_t address = static_cast<std::uint32_t>(gpr_[base].lo +
+    const std::uint32_t virtual_address = static_cast<std::uint32_t>(gpr_[base].lo +
         static_cast<std::uint64_t>(static_cast<std::int64_t>(kSImm(instruction))));
+    const bool is_store = opcode == 0x1FU || opcode == 0x28U || opcode == 0x29U ||
+        opcode == 0x2AU || opcode == 0x2BU || opcode == 0x2CU || opcode == 0x2DU ||
+        opcode == 0x2EU || opcode == 0x39U || opcode == 0x3EU || opcode == 0x3FU;
+    std::uint32_t address = virtual_address;
+    EeExceptionCode translation_failure = is_store ? EeExceptionCode::TlbStore : EeExceptionCode::TlbLoad;
+    bool refill = false;
+    if (!translate_address(virtual_address, is_store, address, translation_failure, refill)) {
+        raise_translation_exception(translation_failure, virtual_address, instruction_pc, in_delay_slot, refill);
+        return EeStepStatus::ExceptionRaised;
+    }
     std::uint8_t byte = 0;
     std::uint16_t half = 0;
     std::uint32_t word = 0;
@@ -1207,11 +1310,11 @@ EeStepStatus EeCpu::execute_memory(Ps2Memory& memory, std::uint32_t instruction,
     std::uint64_t high = 0;
 
     const auto load_fault = [&]() {
-        raise_exception(EeExceptionCode::AddressLoad, instruction_pc, in_delay_slot, address);
+        raise_exception(EeExceptionCode::AddressLoad, instruction_pc, in_delay_slot, virtual_address);
         return EeStepStatus::ExceptionRaised;
     };
     const auto store_fault = [&]() {
-        raise_exception(EeExceptionCode::AddressStore, instruction_pc, in_delay_slot, address);
+        raise_exception(EeExceptionCode::AddressStore, instruction_pc, in_delay_slot, virtual_address);
         return EeStepStatus::ExceptionRaised;
     };
 
@@ -1375,8 +1478,15 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
     branch_delay_pending_ = false;
 
     std::uint32_t instruction = 0;
-    if (!memory.read32(instruction_pc,instruction)) {
-        raise_exception(EeExceptionCode::AddressLoad,instruction_pc,in_delay_slot,instruction_pc);
+    std::uint32_t physical_pc = instruction_pc;
+    EeExceptionCode fetch_failure = EeExceptionCode::TlbLoad;
+    bool fetch_refill = false;
+    if (!translate_address(instruction_pc, false, physical_pc, fetch_failure, fetch_refill)) {
+        raise_translation_exception(fetch_failure, instruction_pc, instruction_pc, in_delay_slot, fetch_refill);
+        return EeStepStatus::ExceptionRaised;
+    }
+    if (!memory.read32(physical_pc, instruction)) {
+        raise_exception(EeExceptionCode::AddressLoad, instruction_pc, in_delay_slot, instruction_pc);
         return EeStepStatus::ExceptionRaised;
     }
 
@@ -1384,6 +1494,11 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
     next_pc_ += 4U;
     ++cycles_;
     ++cp0_[9];
+    if (cp0_[9] == cp0_[11])
+        cp0_[kCp0Cause] |= 1U << 15U; // Compare timer interrupt (IP7).
+    const std::uint32_t wired = std::min(cp0_[6] & 0x3FU, 47U);
+    const std::uint32_t random = cp0_[1] & 0x3FU;
+    cp0_[1] = (random <= wired) ? 47U : random - 1U;
 
     const std::uint32_t opcode = kOp(instruction);
     const std::uint32_t rs = kRs(instruction);
