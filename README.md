@@ -43,10 +43,10 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 - COP1 single-precision arithmetic, moves, basic comparisons and conversions.
 - Exception entry with EPC, Cause.ExcCode, Cause.BD and BadVAddr handling.
 - A 32 MiB little-endian PS2 main-memory model with aligned 8/16/32/64/128-bit accessors and low-29-bit physical aliases.
-- Expanded instruction-level host tests plus source-derived PCSX2 differential tests for MMI data operations, randomized QFSRV shifts and seeded HI/LO accumulator state.
+- Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, all MMI table groups, randomized QFSRV shifts and seeded HI/LO accumulator state.
 - PCSX2 and x360-sdk source revisions pinned as submodules.
 
-This is still an early emulator core, not a complete PS2 implementation. Remaining work includes full scalar R5900 differential coverage, complete TLB address translation and exception timing, PS2-accurate COP0/COP1 corner cases, COP2/VU0/VU1, IOP, DMA, GS, SPU2, CDVD, BIOS boot, save states, and the Xbox-specific integration needed to boot and run games.
+This is still an early emulator core, not a complete PS2 implementation. Remaining work includes differential coverage for scalar branches, REGIMM, memory instructions and load/store edge cases; complete TLB address translation and exception timing; PS2-accurate COP0/COP1 corner cases; COP2/VU0/VU1; IOP; DMA; GS; SPU2; CDVD; BIOS boot; save states; and the Xbox-specific integration needed to boot and run games.
 
 ## Roadmap
 
