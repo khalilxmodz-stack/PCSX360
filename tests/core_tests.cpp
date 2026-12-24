@@ -189,6 +189,200 @@ void test_mmi_packed_word_operations() {
           "PCGTW emits an all-ones mask for true lane 1");
 }
 
+void test_mmi_table_coverage_against_pcsx2_layout() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    const auto check_instruction = [&](std::uint32_t outer, std::uint32_t sub,
+                                       std::string_view label) {
+        cpu.reset(0U);
+        cpu.set_reg128(1U, {0xFEDCBA9876543210ULL, 0x0123456789ABCDEFULL});
+        cpu.set_reg128(2U, {0x1111222233334444ULL, 0x5555666677778888ULL});
+        (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, sub, outer));
+        check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, label);
+    };
+
+    constexpr std::array<std::uint32_t, 25> mmi0 = {
+        0,1,2,3,4,5,6,7,8,9,10,16,17,18,19,20,21,22,23,24,25,26,27,30,31
+    };
+    constexpr std::array<std::uint32_t, 18> mmi1 = {
+        1,2,3,4,5,6,7,10,16,17,18,20,21,22,24,25,26,27
+    };
+    constexpr std::array<std::uint32_t, 22> mmi2 = {
+        0,2,3,4,8,9,10,12,13,14,16,17,18,19,20,21,24,25,28,29,30,31
+    };
+    constexpr std::array<std::uint32_t, 13> mmi3 = {
+        0,3,8,9,10,12,13,14,18,19,26,27,30
+    };
+
+    for (auto sub : mmi0) check_instruction(0x08U, sub, "MMI0 table entry executes");
+    for (auto sub : mmi1) check_instruction(0x28U, sub, "MMI1 table entry executes");
+    for (auto sub : mmi2) check_instruction(0x09U, sub, "MMI2 table entry executes");
+    for (auto sub : mmi3) check_instruction(0x29U, sub, "MMI3 table entry executes");
+
+    constexpr std::array<std::uint32_t, 25> primary = {
+        0x00,0x01,0x04,0x08,0x09,0x10,0x11,0x12,0x13,0x18,0x19,0x1A,0x1B,
+        0x20,0x21,0x28,0x29,0x30,0x31,0x34,0x36,0x37,0x3C,0x3E,0x3F
+    };
+    for (auto outer : primary) check_instruction(outer, 0U, "primary MMI opcode-table entry executes");
+
+    cpu.reset(0U);
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 11U, 0x08U));
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::ReservedInstruction,
+          "reserved MMI0 table slot raises Reserved Instruction");
+}
+
+void test_mmi_semantics_and_lane_order() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg128(1U, {0xFFFFFFFF00000001ULL, 0x0000000000000000ULL});
+    cpu.set_reg128(2U, {0x0000000100000002ULL, 0x0000000000000000ULL});
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 16U, 0x28U)); // PADDUW
+    (void)cpu.step(memory);
+    check(static_cast<std::uint32_t>(cpu.reg128(3U).lo) == 3U,
+          "PADDUW adds the low word");
+    check(static_cast<std::uint32_t>(cpu.reg128(3U).lo >> 32U) == 0xFFFFFFFFU,
+          "PADDUW saturates overflowing unsigned word lanes");
+
+    cpu.reset(0U);
+    cpu.set_reg128(1U, {0x0001000200030004ULL, 0x0005000600070008ULL});
+    cpu.set_reg128(2U, {0x0002000300040005ULL, 0x0006000700080009ULL});
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 21U, 0x28U)); // PSUBUH
+    (void)cpu.step(memory);
+    check(static_cast<std::uint16_t>(cpu.reg128(3U).lo) == 0U,
+          "PSUBUH clamps unsigned halfword underflow to zero");
+    check(static_cast<std::uint16_t>(cpu.reg128(3U).lo >> 16U) == 0U,
+          "PSUBUH clamps each lane independently");
+
+    cpu.reset(0U);
+    cpu.set_reg128(1U, {0x0706050403020100ULL, 0x0F0E0D0C0B0A0908ULL});
+    cpu.set_reg128(2U, {0x1716151413121110ULL, 0x1F1E1D1C1B1A1918ULL});
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 26U, 0x28U)); // PEXTUB
+    (void)cpu.step(memory);
+    check(cpu.reg128(3U) == pcsx360::U128{0x1B0B1A0A19091808ULL, 0x1F0F1E0E1D0D1C0CULL},
+          "PEXTUB interleaves source bytes 8 through 15 in the architectural order");
+
+    cpu.reset(0U);
+    cpu.set_reg128(1U, {0x1111111122222222ULL, 0xAAAAAAAA55555555ULL});
+    cpu.set_reg128(2U, {0x3333333344444444ULL, 0xCCCCCCCC66666666ULL});
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 14U, 0x09U)); // PCPYLD
+    (void)cpu.step(memory);
+    check(cpu.reg128(3U) == pcsx360::U128{0x3333333344444444ULL, 0x1111111122222222ULL},
+          "PCPYLD takes Rt.low64 then Rs.low64");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 1U);
+    cpu.set_reg128(2U, {0x0807060504030201ULL, 0x100F0E0D0C0B0A09ULL});
+    cpu.set_reg128(3U, {0x1817161514131211ULL, 0x201F1E1D1C1B1A19ULL});
+    (void)memory.write32(0U, encode_r(1U, 0U, 0U, 0x29U)); // MTSA r1
+    (void)memory.write32(4U, encode_mmi(2U, 3U, 4U, 27U, 0x28U)); // QFSRV r4,r2,r3
+    (void)cpu.step(memory);
+    (void)cpu.step(memory);
+    check(cpu.reg128(4U) == pcsx360::U128{
+        0x0908070605040302ULL, 0x110F0E0D0C0B0A09ULL
+    }, "QFSRV uses the SA register as a byte shift across concatenated 128-bit inputs");
+}
+
+void test_missing_r5900_integer_instructions() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, 7U);
+    cpu.set_reg(2U, 3U);
+    (void)memory.write32(0U, encode_r(1U, 2U, 3U, 0x18U)); // MULT r3,r1,r2
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(3U) == 21U,
+          "MULT writes the LO result to rd as the EE does");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 5U);
+    (void)memory.write32(0U, encode_i(0x01U, 1U, 24U, 5U)); // MTSAB r1,5
+    (void)memory.write32(4U, encode_r(0U, 0U, 2U, 0x28U)); // MFSA r2
+    check(cpu.run(memory, 2U).instructions == 2U && cpu.reg(2U) == 0U,
+          "MTSAB computes the byte-alignment difference and MFSA reads SA");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 6U);
+    (void)memory.write32(0U, encode_i(0x01U, 1U, 25U, 1U)); // MTSAH r1,1
+    (void)memory.write32(4U, encode_r(0U, 0U, 2U, 0x28U)); // MFSA r2
+    (void)cpu.run(memory, 2U);
+    check(cpu.reg(2U) == 14U, "MTSAH computes a halfword alignment shift");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 5U);
+    (void)memory.write32(0U, encode_i(0x01U, 1U, 8U, 5U)); // TGEI r1,5
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::Trap,
+          "TGEI raises the Trap exception when its predicate is true");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x7FFFFFFFFFFFFFFFULL);
+    (void)memory.write32(0U, encode_i(0x18U, 1U, 2U, 1U)); // DADDI r2,r1,1
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::Overflow,
+          "DADDI detects signed 64-bit overflow");
+}
+
+void test_unaligned_r5900_memory_instructions() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x100U);
+    cpu.set_reg(2U, 0xAABBCCDDU);
+    (void)memory.write32(0x100U, 0x11223344U);
+    (void)memory.write32(0U, encode_i(0x22U, 1U, 2U, 1U)); // LWL r2,1(r1)
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.reg(2U) == 0x3344CCDDU,
+          "LWL merges the addressed left bytes and sign-extends the word");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x100U);
+    cpu.set_reg(2U, 0x12345678AABBCCDDULL);
+    (void)memory.write32(0U, encode_i(0x26U, 1U, 2U, 1U)); // LWR r2,1(r1)
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.reg(2U) == 0x12345678AA112233ULL,
+          "LWR merges right bytes while preserving the untouched upper word");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x100U);
+    cpu.set_reg(2U, 0xAABBCCDDEEFF0011ULL);
+    (void)memory.write64(0x108U, 0x1122334455667788ULL);
+    (void)memory.write32(0U, encode_i(0x1AU, 1U, 2U, 9U)); // LDL r2,9(r1)
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.reg(2U) == 0x8800CCDDEEFF0011ULL,
+          "LDL merges the left bytes of an aligned doubleword");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x100U);
+    cpu.set_reg(2U, 0xAABBCCDDEEFF0011ULL);
+    (void)memory.write32(0U, encode_i(0x1BU, 1U, 2U, 9U)); // LDR r2,9(r1)
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.reg(2U) == 0xAA11223344556677ULL,
+          "LDR merges the right bytes of an aligned doubleword");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x100U);
+    (void)memory.write128(0x110U, 0x0123456789ABCDEFULL, 0xFEDCBA9876543210ULL);
+    (void)memory.write32(0U, encode_i(0x1EU, 1U, 2U, 0x11U)); // LQ r2,0x11(r1)
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.reg128(2U) == pcsx360::U128{0x0123456789ABCDEFULL, 0xFEDCBA9876543210ULL},
+          "LQ aligns unaligned quadword effective addresses down to 16 bytes");
+}
+
+void test_branch_likely_annuls_delay_slot() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, 1U);
+    cpu.set_reg(2U, 2U);
+    (void)memory.write32(0U, encode_i(0x14U, 1U, 2U, 2U)); // BEQL, not taken
+    (void)memory.write32(4U, encode_i(0x09U, 0U, 3U, 99U)); // annulled slot
+    (void)memory.write32(8U, encode_i(0x09U, 0U, 4U, 7U));  // next instruction
+    (void)cpu.run(memory, 2U);
+    check(cpu.reg(3U) == 0U && cpu.reg(4U) == 7U,
+          "not-taken BEQL annuls its delay slot");
+}
+
 void test_cop0_registers_and_exceptions() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -259,6 +453,11 @@ int main() {
     test_load_store();
     test_hi_lo_multiply_divide_and_banks();
     test_mmi_packed_word_operations();
+    test_mmi_table_coverage_against_pcsx2_layout();
+    test_mmi_semantics_and_lane_order();
+    test_missing_r5900_integer_instructions();
+    test_unaligned_r5900_memory_instructions();
+    test_branch_likely_annuls_delay_slot();
     test_cop0_registers_and_exceptions();
     test_delay_slot_exception_and_interrupts();
     test_cop1_single_precision();
