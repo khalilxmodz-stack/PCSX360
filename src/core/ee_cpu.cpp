@@ -1032,7 +1032,7 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
         default:
             return EeStepStatus::UnsupportedInstruction;
         }
-        write_reg128(rd, result);
+        if (sub != 13U && sub != 29U) write_reg128(rd, result); // PDIVW/PDIVBW do not write rd.
         return EeStepStatus::Executed;
     }
 
@@ -1107,7 +1107,7 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
         default:
             return EeStepStatus::UnsupportedInstruction;
         }
-        write_reg128(rd, result);
+        if (sub != 13U) write_reg128(rd, result); // PDIVUW does not write rd.
         return EeStepStatus::Executed;
     }
 
