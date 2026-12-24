@@ -22,6 +22,17 @@ jobs:
         with:
           submodules: false
 
+      - name: Checkout pinned PCSX2 interpreter reference
+        uses: actions/checkout@v4
+        with:
+          repository: PCSX2/pcsx2
+          ref: a06903e805d0e83612fc38d035aeb565ff3cd3e3
+          path: third_party/pcsx2
+          sparse-checkout: |
+            pcsx2/R5900OpcodeTables.cpp
+            pcsx2/MMI.cpp
+          sparse-checkout-cone-mode: false
+
       - name: Install build tools
         run: |
           sudo apt-get update
