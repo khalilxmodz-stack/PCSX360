@@ -56,6 +56,8 @@ public:
     void reset(std::uint32_t entry_point = 0) noexcept;
     // Starts guest execution with virtual translation active; KSEG0/KSEG1 remain direct-mapped.
     void reset_for_guest_boot(std::uint32_t entry_point) noexcept;
+    // PS2 EE power-on state and reset vector used when executing a real BIOS ROM.
+    void reset_for_bios_boot() noexcept;
     [[nodiscard]] EeStepStatus step(Ps2Memory& memory) noexcept;
     [[nodiscard]] EeRunResult run(Ps2Memory& memory, std::size_t instruction_budget) noexcept;
 
