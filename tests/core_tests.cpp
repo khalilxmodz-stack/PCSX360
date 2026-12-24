@@ -1048,14 +1048,7 @@ void test_vu_status_clip_rng_and_vif_registers() {
           "VU RGET copies current random state without advancing it");
 
     vu0.set_control(16U, 0x000000A5U);
-    const std::uint32_t fsand_instruction = encode_lower(22U, 7U, 0U, 0U, 0x005U);
-    const auto fsand_status = run_lower(fsand_instruction);
-    if (fsand_status != pcsx360::VuStepStatus::Executed || vu0.vi(7U) != 0x0005U)
-        std::cerr << "DEBUG FSAND ins=" << std::hex << fsand_instruction
-                  << " op=" << ((fsand_instruction >> 25U) & 0x7FU)
-                  << " status=" << vu0.control(16U) << " vi7=" << vu0.vi(7U)
-                  << " step=" << static_cast<unsigned>(fsand_status) << std::dec << '\n';
-    check(fsand_status ==
+    check(run_lower(encode_lower(22U, 7U, 0U, 0U, 0x005U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(7U) == 0x0005U,
           "VU FSAND reads the low 12 bits of STATUS with a 12-bit immediate");
     check(run_lower(encode_lower(23U, 8U, 0U, 0U, 0x010U)) ==
