@@ -597,7 +597,8 @@ void test_ee_tlb_translation_and_fault_classes() {
 
 
 
-void store_le32(std::array<std::uint8_t, 0x500>& image, std::size_t offset,
+template <std::size_t N>
+void store_le32(std::array<std::uint8_t, N>& image, std::size_t offset,
                 std::uint32_t value) {
     for (unsigned int lane = 0; lane < 4U; ++lane)
         image[offset + lane] = static_cast<std::uint8_t>(value >> (lane * 8U));
@@ -634,6 +635,48 @@ void test_bios_reset_stub_runs_through_branch_and_jump() {
           "BIOS reset stub branches to its second-stage entry at 0xBFC00800");
     check(cpu.last_instruction_pc() == 0xBFC00020U && cpu.last_instruction() == 0U,
           "EE exposes the last fetched BIOS instruction for startup diagnostics");
+}
+
+
+void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+
+    const pcsx360::U128 input{0x4040000040000000ULL, 0x40A0000040800000ULL};
+    cpu.set_reg128(1U, input);
+    cpu.set_reg(6U, 0x1000U);
+    cpu.set_reg(7U, 0x2000U);
+
+    const std::uint64_t source_low = 0x3F80000040000000ULL;
+    const std::uint64_t source_high = 0x4040000040800000ULL;
+    (void)memory.write128(0x1000U, source_low, source_high);
+
+    // QMTC2 r1,VF4; QMFC2 r2,VF4.
+    (void)memory.write32(0U, (0x12U << 26U) | (5U << 21U) | (1U << 16U) | (4U << 11U));
+    (void)memory.write32(4U, (0x12U << 26U) | (1U << 21U) | (2U << 16U) | (4U << 11U));
+    // VADD.xyzw VF3,VF1,VF2.
+    (void)memory.write32(8U, (0x12U << 26U) | (31U << 21U) | (2U << 16U) |
+                               (1U << 11U) | (3U << 6U) | 40U);
+    // LQC2 VF5,0(r6); SQC2 VF5,0(r7).
+    (void)memory.write32(12U, encode_i(0x36U, 6U, 5U, 0U));
+    (void)memory.write32(16U, encode_i(0x3EU, 7U, 5U, 0U));
+
+    const auto result = cpu.run(memory, 5U);
+    check(result.status == pcsx360::EeStepStatus::Executed && result.instructions == 5U,
+          "EE executes COP2 transfers, VU0 macro arithmetic and LQC2/SQC2");
+    check(cpu.reg128(2U) == input,
+          "QMTC2 and QMFC2 preserve all 128 bits across EE/VU register transfer");
+    check(cpu.vu0().vf(3U).lane == std::array<std::uint32_t, 4>{
+              0x40400000U, 0x40A00000U, 0x40E00000U, 0x41100000U},
+          "EE COP2 dispatch executes the VU0 VADD macro operation");
+    check(cpu.vu0().vf(5U).lane == std::array<std::uint32_t, 4>{
+              0x40000000U, 0x3F800000U, 0x40800000U, 0x40400000U},
+          "LQC2 loads the 128-bit quadword into the VU register file");
+    std::uint64_t stored_low = 0U, stored_high = 0U;
+    check(memory.read128(0x2000U, stored_low, stored_high) &&
+          stored_low == source_low && stored_high == source_high,
+          "SQC2 stores the VU register's complete 128-bit value to EE memory");
 }
 
 void test_vu_macro_and_micro_execution() {
@@ -1273,6 +1316,7 @@ int main() {
     test_ee_tlb_translation_and_fault_classes();
     test_bios_reset_stub_runs_through_branch_and_jump();
     test_vu_macro_and_micro_execution();
+    test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
     test_bios_rom_mapping_and_boot();
     test_tlb_all_48_entries_and_register_commands();
     test_tlb_asid_switching_and_page_mask_sizes();
