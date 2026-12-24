@@ -16,14 +16,14 @@
 - [x] Add the core scalar R5900 arithmetic, logic, shift, branch, jump and load/store paths.
 - [x] Track branch delay slots and annul not-taken likely branches.
 - [x] Implement HI/LO low and high accumulator banks, with MULT/DIV and MFHI1/MTHI1 paths.
-- [x] Implement a useful initial MMI subset with packed arithmetic, comparisons, saturation, extraction/packing and logical operations.
+- [x] Implement every non-reserved MMI0–MMI3 sub-opcode declared by the pinned PCSX2 opcode tables.
 - [x] Add COP0 register transfers, basic status/cause/EPC behavior, ERET, basic TLB register commands/probe and interrupt entry.
 - [x] Add COP1 single-precision arithmetic, moves, basic predicates and word conversions.
 - [x] Add exception entry, EPC, Cause.ExcCode, Cause.BD and BadVAddr.
-- [ ] Complete the remaining MMI0/MMI1/MMI2/MMI3 instructions and all scalar R5900 opcodes.
+- [ ] Build the scalar R5900 table-driven differential suite and close remaining scalar instruction/exception discrepancies.
 - [ ] Add full TLB translation, page-mask handling, refill/invalid/modification exceptions and address-space tests.
 - [ ] Add FPU rounding modes, exception flags, condition-code edge cases, denormal and NaN behavior.
-- [ ] Differential-test each opcode against the pinned PCSX2 interpreter/reference implementation.
+- [ ] Expand source-derived differential coverage to all scalar R5900 opcodes and branch/load/store corner cases.
 - [ ] Verify the full core and XEX on the Xbox 360 PowerPC toolchain and hardware.
 
 ## 0.3 — VU and IOP
