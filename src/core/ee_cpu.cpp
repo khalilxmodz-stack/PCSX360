@@ -115,11 +115,11 @@ constexpr std::uint32_t leading_sign_count(std::uint32_t value) {
 } // namespace
 
 void EeCpu::reset(std::uint32_t entry_point) noexcept {
-    gpr_.fill({});
+    gpr_.fill(U128{});
     hi_ = {};
     lo_ = {};
     cp0_.fill(0);
-    tlb_.fill({});
+    tlb_.fill(TlbEntry{});
     fpr_.fill(0);
     fcr31_ = 0x01000001U;
     // Enable the EE, FPU and VU coprocessor access bits for the initial kernel state.
@@ -371,7 +371,7 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
         break;
     }
 
-    raise_exception(EeExceptionCode::ReservedInstruction, pc_ - 4U, false);
+    raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
     return EeStepStatus::ExceptionRaised;
 }
 
@@ -422,7 +422,7 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
         return EeStepStatus::Executed;
     }
     if (fmt != 16U) {
-        raise_exception(EeExceptionCode::ReservedInstruction, pc_ - 4U, false);
+        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
         return EeStepStatus::ExceptionRaised;
     }
 
@@ -442,8 +442,8 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
     case 0x24: { // CVT.W.S; round toward zero, saturating invalid conversions.
         std::int32_t integer = 0x80000000;
         if (std::isfinite(source) &&
-            source <= static_cast<float>(std::numeric_limits<std::int32_t>::max()) &&
-            source >= static_cast<float>(std::numeric_limits<std::int32_t>::min())) {
+            static_cast<double>(source) <= static_cast<double>(std::numeric_limits<std::int32_t>::max()) &&
+            static_cast<double>(source) >= static_cast<double>(std::numeric_limits<std::int32_t>::min())) {
             integer = static_cast<std::int32_t>(source);
         }
         fpr_[fd] = static_cast<std::uint32_t>(integer);
@@ -458,7 +458,7 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
             case 0x4: condition = source < target; break;
             case 0x6: condition = source <= target; break;
             default:
-                raise_exception(EeExceptionCode::ReservedInstruction, pc_ - 4U, false);
+                raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
                 return EeStepStatus::ExceptionRaised;
             }
             if (condition)
@@ -467,7 +467,7 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
                 fcr31_ &= ~(1U << 23U);
             return EeStepStatus::Executed;
         }
-        raise_exception(EeExceptionCode::ReservedInstruction, pc_ - 4U, false);
+        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
         return EeStepStatus::ExceptionRaised;
     }
 
@@ -614,11 +614,11 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
         }
     } else if (outer == 0x28U) { // MMI1
         switch (sub) {
-        case 1: for(unsigned i=0;i<4;++i){const std::int32_t v=static_cast<std::int32_t>(lane32(b,i));put32(result,i,v==INT32_MIN?0x7FFFFFFFU:static_cast<std::uint32_t>(v<0?-v:v));} break;
+        case 1: for(unsigned i=0;i<4;++i){const std::int32_t v=static_cast<std::int32_t>(lane32(b,i));put32(result,i,v==std::numeric_limits<std::int32_t>::min()?0x7FFFFFFFU:static_cast<std::uint32_t>(v<0?-v:v));} break;
         case 2: for(unsigned i=0;i<4;++i) put32(result,i,lane32(a,i)==lane32(b,i)?0xFFFFFFFFU:0U); break;
         case 3: for(unsigned i=0;i<4;++i) put32(result,i,static_cast<std::int32_t>(lane32(a,i))<static_cast<std::int32_t>(lane32(b,i))?lane32(a,i):lane32(b,i)); break;
         case 4: for(unsigned i=0;i<8;++i) put16(result,i,i<4?static_cast<std::uint16_t>(lane16(a,i)-lane16(b,i)):static_cast<std::uint16_t>(lane16(a,i)+lane16(b,i))); break;
-        case 5: for(unsigned i=0;i<8;++i){const std::int16_t v=static_cast<std::int16_t>(lane16(b,i));put16(result,i,v==INT16_MIN?0x7FFFU:static_cast<std::uint16_t>(v<0?-v:v));} break;
+        case 5: for(unsigned i=0;i<8;++i){const std::int16_t v=static_cast<std::int16_t>(lane16(b,i));put16(result,i,v==std::numeric_limits<std::int16_t>::min()?0x7FFFU:static_cast<std::uint16_t>(v<0?-v:v));} break;
         case 6: for(unsigned i=0;i<8;++i) put16(result,i,lane16(a,i)==lane16(b,i)?0xFFFFU:0U); break;
         case 7: for(unsigned i=0;i<8;++i) put16(result,i,static_cast<std::int16_t>(lane16(a,i))<static_cast<std::int16_t>(lane16(b,i))?lane16(a,i):lane16(b,i)); break;
         case 10: for(unsigned i=0;i<16;++i) put8(result,i,lane8(a,i)==lane8(b,i)?0xFFU:0U); break;
@@ -910,7 +910,7 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
         case 0x20: case 0x21: { // ADD / ADDU
             const std::uint32_t left=static_cast<std::uint32_t>(lhs), right=static_cast<std::uint32_t>(rhs);
             const std::int64_t sum=static_cast<std::int64_t>(static_cast<std::int32_t>(left))+static_cast<std::int32_t>(right);
-            if(function==0x20U && (sum>INT32_MAX || sum<INT32_MIN)) return exception(EeExceptionCode::Overflow);
+            if(function==0x20U && (sum>std::numeric_limits<std::int32_t>::max() || sum<INT32_MIN)) return exception(EeExceptionCode::Overflow);
             write_reg32_sign_extended(rd,static_cast<std::uint32_t>(sum)); return EeStepStatus::Executed;
         }
         case 0x22: case 0x23: { // SUB / SUBU
