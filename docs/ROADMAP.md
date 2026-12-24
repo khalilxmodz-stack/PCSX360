@@ -4,19 +4,27 @@
 
 - [x] Establish the Xbox 360 XEX packaging route with a pinned open SDK.
 - [x] Split host tests from the Xbox 360 application target.
-- [x] Add a 32 MiB little-endian main-memory prototype.
-- [x] Add an initial scalar EE interpreter subset and smoke tests.
-- [ ] Complete the first successful CI XEX build and verify the artifact.
+- [x] Add a 32 MiB little-endian main-memory model.
+- [x] Add the initial scalar EE interpreter and host test workflow.
+- [ ] Complete and verify the native XEX build on the GitHub Actions runner.
 - [ ] Run the title on an actual RGH/JTAG console and collect its log.
 
-## 0.2 — EE accuracy and PCSX2 source audit
+## 0.2.0-dev — EE architecture expansion (current)
 
-- [ ] Pin and audit the upstream PCSX2 revision used as the emulator source foundation.
-- [ ] Document the subset of PCSX2 core files that can be reused without desktop-only host dependencies.
-- [ ] Model the EE's 128-bit GPRs and HI/LO behavior.
-- [ ] Implement overflow/trap behavior, exceptions, COP0, TLB and interrupt state.
-- [ ] Expand load/store coverage (unaligned operations, merge operations, cache operations).
-- [ ] Add instruction tests against trusted PCSX2 reference behavior.
+- [x] Model all 32 GPRs as 128-bit values without requiring compiler-native `__int128`.
+- [x] Preserve the upper 64-bit lane on scalar GPR writes; add full-width LQ/SQ storage.
+- [x] Add the core scalar R5900 arithmetic, logic, shift, branch, jump and load/store paths.
+- [x] Track branch delay slots and annul not-taken likely branches.
+- [x] Implement HI/LO low and high accumulator banks, with MULT/DIV and MFHI1/MTHI1 paths.
+- [x] Implement a useful initial MMI subset with packed arithmetic, comparisons, saturation, extraction/packing and logical operations.
+- [x] Add COP0 register transfers, basic status/cause/EPC behavior, ERET, basic TLB register commands/probe and interrupt entry.
+- [x] Add COP1 single-precision arithmetic, moves, basic predicates and word conversions.
+- [x] Add exception entry, EPC, Cause.ExcCode, Cause.BD and BadVAddr.
+- [ ] Complete the remaining MMI0/MMI1/MMI2/MMI3 instructions and all scalar R5900 opcodes.
+- [ ] Add full TLB translation, page-mask handling, refill/invalid/modification exceptions and address-space tests.
+- [ ] Add FPU rounding modes, exception flags, condition-code edge cases, denormal and NaN behavior.
+- [ ] Differential-test each opcode against the pinned PCSX2 interpreter/reference implementation.
+- [ ] Verify the full core and XEX on the Xbox 360 PowerPC toolchain and hardware.
 
 ## 0.3 — VU and IOP
 
@@ -42,4 +50,4 @@
 
 ## Scope and constraints
 
-PCSX2's desktop application is built around desktop operating systems, a large dependency graph, host graphics APIs and host-specific CPU recompiler paths. A direct whole-project cross-compile is not a realistic first step. PCSX360 therefore keeps the console platform layer isolated and ports core behavior incrementally. The current EE implementation is deliberately incomplete; it is not yet a port of PCSX2's interpreter.
+PCSX2's desktop application is built around desktop platforms, host CPU/graphics facilities and desktop dependencies. A direct whole-project cross-compile is not a realistic first step. PCSX360 therefore keeps the Xbox platform layer isolated and ports EE behavior incrementally. Passing host tests proves only the tested interpreter paths on the host; it does not prove console hardware compatibility or full PS2 game compatibility.
