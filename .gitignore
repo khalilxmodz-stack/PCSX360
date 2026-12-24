@@ -2,3 +2,7 @@
 /third_party/x360-sdk/
 /.cache/
 /*.log
+
+# User-supplied console BIOS images must stay out of source control.
+/bios.bin
+/ps2-*.bin
