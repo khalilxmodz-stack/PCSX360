@@ -639,6 +639,8 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
 
     const pcsx360::U128 input{0x4040000040000000ULL, 0x40A0000040800000ULL};
     cpu.set_reg128(1U, input);
+    cpu.vu0().set_vf(1U, {{0x3F800000U, 0x40000000U, 0x40400000U, 0x40800000U}});
+    cpu.vu0().set_vf(2U, {{0x40000000U, 0x40400000U, 0x40800000U, 0x40A00000U}});
     cpu.set_reg(6U, 0x1000U);
     cpu.set_reg(7U, 0x2000U);
     cpu.set_reg(3U, 0x12345U);
