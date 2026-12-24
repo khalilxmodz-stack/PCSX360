@@ -577,7 +577,7 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
             const std::int32_t product =
                 static_cast<std::int32_t>(lane_s16(a, lane)) *
                 static_cast<std::int32_t>(lane_s16(b, lane));
-            const unsigned int word_lane = (lane < 4U) ? lane : lane - 2U;
+            const unsigned int word_lane = (lane & 1U) + (lane >= 4U ? 2U : 0U);
             U128& accumulator = ((lane < 2U) || (lane >= 4U && lane < 6U)) ? lo_ : hi_;
             const std::uint32_t previous = lane32(accumulator, word_lane);
             put32(accumulator, word_lane, subtract
