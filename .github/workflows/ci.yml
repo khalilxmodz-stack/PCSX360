@@ -32,6 +32,9 @@ jobs:
             pcsx2/R5900OpcodeTables.cpp
             pcsx2/R5900OpcodeImpl.cpp
             pcsx2/MMI.cpp
+            pcsx2/COP0.cpp
+            pcsx2/R5900.h
+            pcsx2/FPU.cpp
           sparse-checkout-cone-mode: false
 
       - name: Install build tools
