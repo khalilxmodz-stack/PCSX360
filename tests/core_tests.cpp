@@ -593,6 +593,23 @@ void test_ee_tlb_translation_and_fault_classes() {
           "TLB Modification retains the faulting virtual address");
 }
 
+void test_guest_boot_enables_tlb_before_kseg_entry() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    (void)memory.write32(0U, encode_i(0x09U, 0U, 1U, 40U));
+    (void)memory.write32(4U, encode_i(0x09U, 1U, 2U, 2U));
+    cpu.reset_for_guest_boot(0x80000000U);
+    check(cpu.tlb_translation_enabled(),
+          "guest boot enables translation before the first instruction fetch");
+    const auto result = cpu.run(memory, 2U);
+    check(result.status == pcsx360::EeStepStatus::Executed &&
+          result.instructions == 2U && cpu.reg(2U) == 42U,
+          "guest boot fetches through direct-mapped KSEG0 while TLB is enabled");
+    cpu.reset(0U);
+    check(!cpu.tlb_translation_enabled(),
+          "flat reset remains available for isolated host tests");
+}
+
 void test_regimm_immediate_trap_boundaries() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -648,7 +665,16 @@ void test_cop0_registers_and_exceptions() {
     (void)memory.write32(0U, encode_cop0(4U, 1U, 16U)); // MTC0 r1,Config
     (void)memory.write32(4U, encode_cop0(0U, 2U, 16U)); // MFC0 r2,Config
     (void)cpu.run(memory, 2U);
-    check(cpu.reg(2U) == 0x12345678U, "MTC0/MFC0 transfer CP0 state");
+    check(cpu.reg(2U) == ((0x12345678U & ~0xFC0U) | 0x440U),
+          "MTC0 Config protects the read-only cache-size fields");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0xFFFFFFFFU);
+    (void)memory.write32(0U, encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status));
+    (void)memory.write32(4U, encode_cop0(0U, 2U, pcsx360::EeCpu::kCp0Status));
+    (void)cpu.run(memory, 2U);
+    check(cpu.reg(2U) == 0xFFFFFFFFF0C79C1FULL,
+          "MFC0 Status uses the EE-visible mask and sign-extends the result");
 
     cpu.reset(0U);
     cpu.set_reg(1U, 0x7FFFFFFFULL);
@@ -799,6 +825,17 @@ void test_cop1_single_precision() {
     check(result.instructions == 3U, "COP1 arithmetic executes");
     const float sum = std::bit_cast<float>(cpu.fpr(3U));
     check(sum == 3.75F, "COP1 ADD.S computes IEEE single-precision sum");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x01000001U);
+    (void)memory.write32(0U, encode_cop1_move(6U, 1U, 31U)); // CTC1 FCR31
+    (void)memory.write32(4U, encode_cop1_move(2U, 2U, 0U));  // CFC1 revision
+    (void)memory.write32(8U, encode_cop1_move(2U, 3U, 16U)); // CFC1 FCR31 view
+    const auto control = cpu.run(memory, 3U);
+    check(control.status == pcsx360::EeStepStatus::Executed && cpu.reg(2U) == 0x2E30U,
+          "CFC1 returns the PCSX2 EE FPU revision for control register zero");
+    check(cpu.reg(3U) == ((0x01000001U & 0x0083C078U) | 0x01000001U),
+          "CFC1 returns the masked FCR31 view for control registers 16 and above");
 }
 
 } // namespace
@@ -820,6 +857,7 @@ int main() {
     test_unaligned_r5900_memory_instructions();
     test_branch_likely_annuls_delay_slot();
     test_ee_tlb_translation_and_fault_classes();
+    test_guest_boot_enables_tlb_before_kseg_entry();
     test_regimm_immediate_trap_boundaries();
     test_cop0_registers_and_exceptions();
     test_delay_slot_exception_and_interrupts();
