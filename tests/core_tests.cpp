@@ -1242,6 +1242,65 @@ void test_vu_vf_interlocks_and_dual_issue_bypass() {
           vu1.micro_cycles() >= after_issue + 4U,
           "VU1 VF read-after-write interlock charges the FMAC latency");
 
+    // A dependent ADDq must wait for DIV to publish the new Q value.
+    vu1.reset();
+    std::array<std::uint8_t, 8> div_program{};
+    const std::uint32_t div = (60U << 25U) | (14U << 6U) |
+                              (2U << 16U) | (1U << 11U) | 60U;
+    store_le32(div_program, 0U, div);
+    store_le32(div_program, 4U, 0U);
+    vu1.set_vf(1U, {{0x40C00000U, 0U, 0U, 0U}});
+    vu1.set_vf(2U, {{0x40000000U, 0U, 0U, 0U}});
+    check(vu1.load_micro_program(div_program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed && vu1.q() == 0U,
+          "VU1 DIV holds Q in the FDIV pipe before a dependent upper operation");
+    std::array<std::uint8_t, 8> addq_program{};
+    const std::uint32_t addq = (15U << 21U) | (1U << 11U) |
+                               (3U << 6U) | 32U; // ADDq VF3,VF1,Q
+    store_le32(addq_program, 0U, 0U);
+    store_le32(addq_program, 4U, addq);
+    check(vu1.load_micro_program(addq_program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.q() == 0x40400000U && vu1.vf(3U).lane[0] == 0x41100000U &&
+          vu1.micro_cycles() >= 8U,
+          "VU1 upper ADDq stalls for Q retirement and consumes the completed quotient");
+
+    // Lower-table upper operations read only the selected VF scalar lane.
+    vu1.reset();
+    std::array<std::uint8_t, 8> addx_program{};
+    const std::uint32_t addx = (15U << 21U) | (3U << 16U) |
+                               (1U << 11U) | 60U; // ADDx ACC, VF1, VF3.x
+    store_le32(addx_program, 0U, 0U);
+    store_le32(addx_program, 4U, vadd);
+    vu1.set_vf(1U, {{0x3F800000U, 0x40000000U, 0x40400000U, 0x40800000U}});
+    vu1.set_vf(2U, {{0x40000000U, 0x40400000U, 0x40800000U, 0x40A00000U}});
+    check(vu1.load_micro_program(addx_program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed,
+          "VU1 upper FMAC produces the VF source used by a T3 upper instruction");
+    const std::uint64_t before_addx = vu1.micro_cycles();
+    std::array<std::uint8_t, 8> addx_consumer{};
+    store_le32(addx_consumer, 0U, 0U);
+    store_le32(addx_consumer, 4U, addx);
+    check(vu1.load_micro_program(addx_consumer) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.micro_cycles() >= before_addx + 4U,
+          "VU1 T3 upper scalar-lane read stalls on the matching VF writeback");
+
+    // A STATUS producer followed by FSEQ observes the retired value, not stale flags.
+    vu1.reset();
+    std::array<std::uint8_t, 16> status_program{};
+    store_le32(status_program, 0U, encode_lower(21U, 0U, 0U, 0U, 0x040U));
+    store_le32(status_program, 4U, 0U);
+    store_le32(status_program, 8U, encode_lower(20U, 2U, 0U, 0U, 0x040U));
+    store_le32(status_program, 12U, 0U);
+    check(vu1.load_micro_program(status_program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed,
+          "VU1 FSSET writes the STATUS pipeline");
+    const std::uint64_t before_fseq = vu1.micro_cycles();
+    check(vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.vi(2U) == 1U && vu1.micro_cycles() >= before_fseq + 4U,
+          "VU1 FSEQ interlocks with STATUS writeback and sees the new flag word");
+
     vu1.reset();
     std::array<std::uint8_t, 8> dual{};
     const std::uint32_t sq = (1U << 25U) | (15U << 21U) | (3U << 11U);
