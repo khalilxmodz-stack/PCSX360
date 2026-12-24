@@ -373,7 +373,7 @@ def main() -> int:
         status = int(fields[0], 10)
         actual = (int(fields[1], 16), int(fields[2], 16))
         if status != 0 or actual != wanted:
-            mismatches.append((index, name, wanted, (status, actual)))
+            mismatches.append((index, name, inputs[index], wanted, (status, actual)))
             if len(mismatches) >= 12:
                 break
 
