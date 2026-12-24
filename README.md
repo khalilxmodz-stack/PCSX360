@@ -39,14 +39,14 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 - A host-testable 128-bit EE register file with 64-bit scalar lanes and 128-bit packed-lane access.
 - R5900 scalar integer arithmetic, shifts, branches/delay slots, multiply/divide, HI/LO and secondary HI1/LO1 banks.
 - All currently table-declared MMI0–MMI3 instruction slots, including packed arithmetic, saturation, comparisons, shuffles, HI/LO accumulator operations and QFSRV.
-- COP0 register transfers, status/cause/EPC, Count/Compare timer interrupt, 48-entry TLB operations, opt-in virtual address translation, refill/invalid/modified exceptions, ERET and interrupt entry.
+- COP0 register transfers, EE-visible Status/Config masks, Count/Compare timer interrupt, 48-entry TLB operations, guest-boot TLB activation, refill/invalid/modified exceptions, ERET and interrupt entry.
 - COP1 single-precision arithmetic, accumulator/multiply-add operations, FCR31 rounding modes and initial exception flags.
 - Exception entry with EPC, Cause.ExcCode, Cause.BD and BadVAddr handling.
 - A 32 MiB little-endian PS2 main-memory model with aligned 8/16/32/64/128-bit accessors and low-29-bit physical aliases.
-- Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, branch/REGIMM forms, 21 memory instructions (1,008 vectors), all MMI table groups, randomized QFSRV shifts and seeded HI/LO accumulator state.
+- Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, branch/REGIMM forms, 21 memory instructions (1,008 vectors), all MMI table groups, randomized QFSRV shifts, seeded HI/LO accumulators, and dedicated COP0/COP1 suites.
 - PCSX2 and x360-sdk source revisions pinned as submodules.
 
-This is still an early emulator core, not a complete PS2 implementation. Remaining work includes enabling TLB translation during the normal guest boot path, more TLB/CP0 timing tests, PS2-accurate COP1 corner cases; COP2/VU0/VU1; IOP; DMA; GS; SPU2; CDVD; BIOS boot; save states; and the Xbox-specific integration needed to boot and run games.
+This is still an early emulator core, not a complete PS2 implementation. Remaining work includes BIOS ROM loading/mapping (the current Xbox title still uses a synthetic KSEG0 bootstrap), more TLB/CP0 timing tests, remaining PS2-specific COP1 corner cases; COP2/VU0/VU1; IOP; DMA; GS; SPU2; CDVD; save states; and the Xbox-specific integration needed to boot and run games.
 
 ## Roadmap
 
