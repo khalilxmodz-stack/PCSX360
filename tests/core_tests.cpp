@@ -37,7 +37,8 @@ void test_memory_endianness_and_aliases() {
     check(memory.read32(0xA0000020U, value32) && value32 == 0x78563412U,
           "uncached kseg alias maps to physical RAM");
     check(!memory.read32(0x21U, value32), "unaligned word read is rejected");
-    check(!memory.read64(0x3CU, *reinterpret_cast<std::uint64_t*>(&value32)),
+    std::uint64_t value64 = 0;
+    check(!memory.read64(0x400U, value64),
           "64-bit read beyond configured RAM is rejected");
 }
 
