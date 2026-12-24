@@ -59,7 +59,11 @@ std::size_t Ps2Memory::bios_size() const noexcept {
 
 std::uint64_t Ps2Memory::mmio_read_count() const noexcept { return mmio_read_count_; }
 std::uint64_t Ps2Memory::mmio_write_count() const noexcept { return mmio_write_count_; }
+std::uint64_t Ps2Memory::mmio_unmapped_read_count() const noexcept { return mmio_unmapped_read_count_; }
+std::uint64_t Ps2Memory::mmio_capacity_fault_count() const noexcept { return mmio_capacity_fault_count_; }
 std::uint32_t Ps2Memory::last_mmio_address() const noexcept { return last_mmio_address_; }
+std::uint32_t Ps2Memory::last_unmapped_mmio_address() const noexcept { return last_unmapped_mmio_address_; }
+std::uint32_t Ps2Memory::last_mmio_capacity_fault_address() const noexcept { return last_mmio_capacity_fault_address_; }
 std::size_t Ps2Memory::mmio_registers_used() const noexcept { return mmio_registers_used_; }
 
 bool Ps2Memory::is_mmio_aperture(std::uint32_t address) noexcept {
@@ -81,17 +85,25 @@ bool Ps2Memory::read_mmio(std::uint32_t address, std::size_t width,
         return false;
 
     std::uint64_t register_value = 0U;
+    bool register_found = false;
     for (const MmioRegister& entry : mmio_) {
         if (entry.used && entry.address == register_address) {
             register_value = entry.value;
+            register_found = true;
             break;
         }
     }
 
     // Early ROM setup waits for GS CSR.SIGNAL. The boot-only stub reports that
     // status bit as asserted; command processing and real GS timing are not modeled.
-    if (register_address == kGsCsrPhysicalAddress)
+    const bool modeled_gs_csr = register_address == kGsCsrPhysicalAddress;
+    if (modeled_gs_csr) {
         register_value |= (1ULL << 16U);
+    } else if (!register_found) {
+        // Retain open-bus zero behavior, but make incomplete device coverage visible.
+        ++mmio_unmapped_read_count_;
+        last_unmapped_mmio_address_ = physical;
+    }
 
     const std::uint32_t shift = lane_offset * 8U;
     const std::uint64_t mask = width == 8U ? 0xFFFFFFFFFFFFFFFFULL
@@ -123,8 +135,11 @@ bool Ps2Memory::write_mmio(std::uint32_t address, std::size_t width,
         if (!entry.used && slot == nullptr)
             slot = &entry;
     }
-    if (slot == nullptr)
+    if (slot == nullptr) {
+        ++mmio_capacity_fault_count_;
+        last_mmio_capacity_fault_address_ = physical;
         return false;
+    }
 
     if (!slot->used) {
         slot->used = true;
@@ -264,6 +279,10 @@ bool Ps2Memory::read64(std::uint32_t address, std::uint64_t& value) const noexce
 
 bool Ps2Memory::read128(std::uint32_t address, std::uint64_t& low,
                         std::uint64_t& high) const noexcept {
+    // Current MMIO devices expose at most 64-bit registers. Reject a qword
+    // transaction before touching either half to avoid partial side effects.
+    if (is_mmio_aperture(address))
+        return false;
     std::size_t offset = 0;
     if (is_bios_aperture(address)) {
         if (!translate_bios(address, 16, 16, offset)) return false;
@@ -329,7 +348,7 @@ bool Ps2Memory::write64(std::uint32_t address, std::uint64_t value) noexcept {
 
 bool Ps2Memory::write128(std::uint32_t address, std::uint64_t low,
                          std::uint64_t high) noexcept {
-    if (is_bios_aperture(address)) return false;
+    if (is_bios_aperture(address) || is_mmio_aperture(address)) return false;
     std::size_t offset = 0;
     if (is_mmio_aperture(address)) return write64(address, low) && write64(address + 8U, high);
     if (!translate(address, 16, 16, offset)) return false;

@@ -972,6 +972,22 @@ void test_sparse_mmio_aliases_and_early_gs_csr_stub() {
           memory.mmio_registers_used() == 2U &&
           memory.last_mmio_address() == 0x12001000U,
           "MMIO access counters and last-address diagnostics are tracked");
+    check(memory.read32(0x10003C18U, value) && value == 0U &&
+          memory.mmio_unmapped_read_count() == 1U &&
+          memory.last_unmapped_mmio_address() == 0x10003C18U,
+          "unmapped EE MMIO reads preserve open-bus zero and expose diagnostics");
+
+    const std::uint64_t reads_before_qword = memory.mmio_read_count();
+    const std::uint64_t writes_before_qword = memory.mmio_write_count();
+    std::uint64_t qword_low = 0U, qword_high = 0U;
+    check(!memory.write128(0x1000FFF0U, 0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL),
+          "128-bit MMIO writes are rejected before either half is changed");
+    check(!memory.read128(0x1000FFF0U, qword_low, qword_high),
+          "128-bit MMIO reads are rejected as a whole transaction");
+    check(memory.mmio_read_count() == reads_before_qword &&
+          memory.mmio_write_count() == writes_before_qword &&
+          memory.read32(0x1000FFF0U, value) && value == 0U,
+          "rejected qword MMIO transactions have no partial register effects");
     check(!memory.read32(0x10010000U, value),
           "addresses outside the initial EE MMIO aperture still fault");
 }
