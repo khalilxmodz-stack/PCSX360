@@ -367,13 +367,16 @@ def main() -> int:
     mismatches = []
     for index, (line, (name, wanted)) in enumerate(zip(output_lines, expected)):
         fields = line.split()
-        if len(fields) != 3:
+        if len(fields) != 8:
             mismatches.append((index, name, "malformed output", line))
             continue
         status = int(fields[0], 10)
-        actual = (int(fields[1], 16), int(fields[2], 16))
+        decoded = tuple(int(value, 16) for value in fields[1:5])
+        exception_code = int(fields[5], 10)
+        actual = (int(fields[6], 16), int(fields[7], 16))
         if status != 0 or actual != wanted:
-            mismatches.append((index, name, inputs[index], wanted, (status, actual)))
+            mismatches.append((index, name, inputs[index], wanted,
+                               (status, decoded, exception_code, actual)))
             if len(mismatches) >= 12:
                 break
 
