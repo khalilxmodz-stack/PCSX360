@@ -20,10 +20,12 @@ int main() {
     xsdk_log_write("Output: native Xbox 360 XEX");
     xsdk_log_write("EE GPR: 128-bit register file");
     xsdk_log_write("EE core: R5900 interpreter bring-up");
+    xsdk_log_write("EE guest TLB translation: enabled");
 
     pcsx360::Ps2Memory memory;
     pcsx360::EeCpu cpu;
-    cpu.reset(0);
+    // Guest mode enables TLB translation before the first fetch. KSEG0 remains direct-mapped.
+    cpu.reset_for_guest_boot(0x80000000U);
 
     // Tiny EE program: r1 = 40; r2 = r1 + 2.
     (void)memory.write32(0x00U, encode_i(0x09U, 0U, 1U, 40U));
@@ -41,7 +43,8 @@ int main() {
                    static_cast<unsigned int>(cpu.reg128(2U).hi >> 32U),
                    static_cast<unsigned int>(cpu.reg128(2U).hi));
     xsdk_log_write("Exception count: %u", static_cast<unsigned int>(cpu.exception_count()));
-    xsdk_log_write("Next milestone: audit PCSX2 EE opcode semantics and complete MMI/COP tables");
+    xsdk_log_write("EE guest TLB enabled: %s", cpu.tlb_translation_enabled() ? "YES" : "NO");
+    xsdk_log_write("Next milestone: BIOS ROM mapping, COP0/COP1 differential coverage and VU bring-up");
 
     return passed ? 0 : 1;
 }
