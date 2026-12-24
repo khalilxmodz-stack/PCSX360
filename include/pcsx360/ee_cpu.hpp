@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pcsx360/memory.hpp"
+#include "pcsx360/vu.hpp"
 
 #include <array>
 #include <cstddef>
@@ -44,6 +45,7 @@ enum class EeExceptionCode : std::uint8_t {
 struct EeRunResult {
     EeStepStatus status{EeStepStatus::Executed};
     std::size_t instructions{};
+    std::size_t exceptions{};
 };
 
 class EeCpu final {
@@ -60,6 +62,8 @@ public:
     void reset_for_bios_boot() noexcept;
     [[nodiscard]] EeStepStatus step(Ps2Memory& memory) noexcept;
     [[nodiscard]] EeRunResult run(Ps2Memory& memory, std::size_t instruction_budget) noexcept;
+    // Continue through BIOS exception vectors, stopping on a repeated fault at the same vector.
+    [[nodiscard]] EeRunResult run_guest(Ps2Memory& memory, std::size_t instruction_budget) noexcept;
 
     // Compatibility accessor returns the low 64 bits. reg128() exposes all lanes.
     [[nodiscard]] std::uint64_t reg(std::size_t index) const noexcept;
@@ -88,6 +92,12 @@ public:
     [[nodiscard]] std::uint32_t pc() const noexcept;
     [[nodiscard]] std::uint64_t cycles() const noexcept;
     [[nodiscard]] bool halted() const noexcept;
+    [[nodiscard]] std::uint32_t last_instruction() const noexcept;
+    [[nodiscard]] std::uint32_t last_instruction_pc() const noexcept;
+    [[nodiscard]] VectorUnit& vu0() noexcept;
+    [[nodiscard]] const VectorUnit& vu0() const noexcept;
+    [[nodiscard]] VectorUnit& vu1() noexcept;
+    [[nodiscard]] const VectorUnit& vu1() const noexcept;
 
 private:
     struct TlbEntry {
@@ -119,6 +129,7 @@ private:
     [[nodiscard]] EeStepStatus execute_mmi(std::uint32_t instruction) noexcept;
     [[nodiscard]] EeStepStatus execute_cop0(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept;
     [[nodiscard]] EeStepStatus execute_cop1(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept;
+    [[nodiscard]] EeStepStatus execute_cop2(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept;
     [[nodiscard]] EeStepStatus execute_memory(Ps2Memory& memory, std::uint32_t instruction,
                                                std::uint32_t instruction_pc,
                                                bool in_delay_slot) noexcept;
@@ -130,6 +141,10 @@ private:
     std::array<std::uint32_t, 32> cp0_{};
     std::array<TlbEntry, 48> tlb_{};
     std::array<std::uint32_t, 32> fpr_{};
+    VectorUnit vu0_{false};
+    VectorUnit vu1_{true};
+    std::uint32_t last_instruction_{};
+    std::uint32_t last_instruction_pc_{};
     std::uint32_t fcr31_{0x01000001U};
     float fpu_accumulator_{};
     std::uint32_t sa_{};

@@ -9,6 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(pcsx360_core STATIC
     src/core/ee_cpu.cpp
     src/core/memory.cpp
+    src/core/vu.cpp
 )
 target_include_directories(pcsx360_core PUBLIC include)
 target_compile_options(pcsx360_core PRIVATE -Wall -Wextra -Wpedantic)

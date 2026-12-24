@@ -121,6 +121,10 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     cp0_.fill(0);
     tlb_.fill(TlbEntry{});
     fpr_.fill(0);
+    vu0_.reset();
+    vu1_.reset();
+    last_instruction_ = 0U;
+    last_instruction_pc_ = entry_point;
     fcr31_ = 0x01000001U;
     fpu_accumulator_ = 0.0F;
     sa_ = 0;
@@ -233,6 +237,12 @@ std::uint64_t EeCpu::exception_count() const noexcept { return exception_count_;
 std::uint32_t EeCpu::pc() const noexcept { return pc_; }
 std::uint64_t EeCpu::cycles() const noexcept { return cycles_; }
 bool EeCpu::halted() const noexcept { return halted_; }
+std::uint32_t EeCpu::last_instruction() const noexcept { return last_instruction_; }
+std::uint32_t EeCpu::last_instruction_pc() const noexcept { return last_instruction_pc_; }
+VectorUnit& EeCpu::vu0() noexcept { return vu0_; }
+const VectorUnit& EeCpu::vu0() const noexcept { return vu0_; }
+VectorUnit& EeCpu::vu1() noexcept { return vu1_; }
+const VectorUnit& EeCpu::vu1() const noexcept { return vu1_; }
 
 bool EeCpu::coprocessor_usable(unsigned int coprocessor) const noexcept {
     if (coprocessor > 3U)
@@ -503,6 +513,67 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
 
     raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
     return EeStepStatus::ExceptionRaised;
+}
+
+EeStepStatus EeCpu::execute_cop2(std::uint32_t instruction,
+                                     std::uint32_t instruction_pc,
+                                     bool in_delay_slot) noexcept {
+    if (!coprocessor_usable(2U)) {
+        raise_exception(EeExceptionCode::CoprocessorUnusable, instruction_pc, in_delay_slot);
+        return EeStepStatus::ExceptionRaised;
+    }
+
+    const std::uint32_t fmt = kRs(instruction);
+    const std::uint32_t rt = kRt(instruction);
+    const std::uint32_t fs = kRd(instruction);
+    switch (fmt) {
+    case 1U: { // QMFC2
+        const VuVector& value = vu0_.vf(fs);
+        write_reg128(rt, {static_cast<std::uint64_t>(value.lane[0]) |
+                              (static_cast<std::uint64_t>(value.lane[1]) << 32U),
+                          static_cast<std::uint64_t>(value.lane[2]) |
+                              (static_cast<std::uint64_t>(value.lane[3]) << 32U)});
+        return EeStepStatus::Executed;
+    }
+    case 2U: { // CFC2
+        std::uint32_t value = vu0_.control(fs);
+        if (fs == 20U)
+            value &= 0x007FFFFFU;
+        write_reg32_sign_extended(rt, value);
+        return EeStepStatus::Executed;
+    }
+    case 5U: { // QMTC2
+        const U128 source = gpr_[rt];
+        VuVector value{};
+        value.lane[0] = static_cast<std::uint32_t>(source.lo);
+        value.lane[1] = static_cast<std::uint32_t>(source.lo >> 32U);
+        value.lane[2] = static_cast<std::uint32_t>(source.hi);
+        value.lane[3] = static_cast<std::uint32_t>(source.hi >> 32U);
+        vu0_.set_vf(fs, value);
+        return EeStepStatus::Executed;
+    }
+    case 6U: // CTC2
+        vu0_.set_control(fs, static_cast<std::uint32_t>(gpr_[rt].lo));
+        return EeStepStatus::Executed;
+    case 8U: { // BC2F/T/FL/TL: branch on VU status condition.
+        const std::uint32_t kind = rt & 3U;
+        const bool condition = (vu0_.control(16U) & 1U) != 0U;
+        const bool take = ((kind & 1U) != 0U) == condition;
+        if (take)
+            schedule_branch(pc_ + static_cast<std::uint32_t>(kSImm(instruction) * 4));
+        else if ((kind & 2U) != 0U)
+            annul_delay_slot();
+        return EeStepStatus::Executed;
+    }
+    default:
+        if (fmt >= 16U) {
+            const VuStepStatus status = vu0_.execute_macro(instruction);
+            if (status == VuStepStatus::Executed)
+                return EeStepStatus::Executed;
+        }
+        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
+        return EeStepStatus::ExceptionRaised;
+    }
 }
 
 EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept {
@@ -1607,14 +1678,31 @@ EeStepStatus EeCpu::execute_memory(Ps2Memory& memory, std::uint32_t instruction,
         if (!memory.read32(address, word)) return load_fault();
         fpr_[target] = word;
         return EeStepStatus::Executed;
-    case 0x36: // LQC2 (VU register file is not connected yet)
-    case 0x3E: // SQC2
+    case 0x36: { // LQC2
         if (!coprocessor_usable(2U)) {
             raise_exception(EeExceptionCode::CoprocessorUnusable, instruction_pc, in_delay_slot);
             return EeStepStatus::ExceptionRaised;
         }
-        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
-        return EeStepStatus::ExceptionRaised;
+        if (!memory.read128(address & ~0xFU, dword, high)) return load_fault();
+        vu0_.set_vf(target, {{static_cast<std::uint32_t>(dword),
+                              static_cast<std::uint32_t>(dword >> 32U),
+                              static_cast<std::uint32_t>(high),
+                              static_cast<std::uint32_t>(high >> 32U)}});
+        return EeStepStatus::Executed;
+    }
+    case 0x3E: { // SQC2
+        if (!coprocessor_usable(2U)) {
+            raise_exception(EeExceptionCode::CoprocessorUnusable, instruction_pc, in_delay_slot);
+            return EeStepStatus::ExceptionRaised;
+        }
+        const VuVector& value = vu0_.vf(target);
+        const std::uint64_t low = static_cast<std::uint64_t>(value.lane[0]) |
+                                  (static_cast<std::uint64_t>(value.lane[1]) << 32U);
+        const std::uint64_t upper = static_cast<std::uint64_t>(value.lane[2]) |
+                                    (static_cast<std::uint64_t>(value.lane[3]) << 32U);
+        if (!memory.write128(address & ~0xFU, low, upper)) return store_fault();
+        return EeStepStatus::Executed;
+    }
     case 0x37: // LD
         if (!memory.read64(address, dword)) return load_fault();
         write_reg64(target, dword);
@@ -1660,6 +1748,8 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
         raise_exception(EeExceptionCode::AddressLoad, instruction_pc, in_delay_slot, instruction_pc);
         return EeStepStatus::ExceptionRaised;
     }
+    last_instruction_ = instruction;
+    last_instruction_pc_ = instruction_pc;
 
     pc_ = next_pc_;
     next_pc_ += 4U;
@@ -1885,9 +1975,8 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
     case 0x31: case 0x33: case 0x36: case 0x37:
     case 0x39: case 0x3E: case 0x3F:
         return execute_memory(memory,instruction,instruction_pc,in_delay_slot);
-    case 0x12: // COP2 is gated even though VU register execution is not wired yet.
-        if(!coprocessor_usable(2U)) return exception(EeExceptionCode::CoprocessorUnusable);
-        return exception(EeExceptionCode::ReservedInstruction);
+    case 0x12: // COP2: VU0 register transfers, control transfers and macro mode.
+        return execute_cop2(instruction, instruction_pc, in_delay_slot);
     default:
         return exception(EeExceptionCode::ReservedInstruction);
     }
@@ -1902,6 +1991,32 @@ EeRunResult EeCpu::run(Ps2Memory& memory, std::size_t instruction_budget) noexce
             return result;
         }
         ++result.instructions;
+    }
+    return result;
+}
+
+
+EeRunResult EeCpu::run_guest(Ps2Memory& memory, std::size_t instruction_budget) noexcept {
+    EeRunResult result{};
+    std::uint32_t previous_exception_vector = 0xFFFFFFFFU;
+    while (result.instructions < instruction_budget) {
+        const std::uint32_t instruction_pc = pc_;
+        result.status = step(memory);
+        ++result.instructions;
+        if (result.status == EeStepStatus::Executed) {
+            previous_exception_vector = 0xFFFFFFFFU;
+            continue;
+        }
+        if (result.status == EeStepStatus::ExceptionRaised) {
+            ++result.exceptions;
+            // A fault in an exception handler can recursively re-enter the same
+            // bootstrap vector forever. Stop on that architectural lock-up.
+            if (instruction_pc == previous_exception_vector && pc_ == previous_exception_vector)
+                break;
+            previous_exception_vector = pc_;
+            continue;
+        }
+        break;
     }
     return result;
 }
