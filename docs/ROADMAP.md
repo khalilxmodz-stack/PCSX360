@@ -20,10 +20,12 @@
 - [x] Add COP0 register transfers, basic status/cause/EPC behavior, ERET, basic TLB register commands/probe and interrupt entry.
 - [x] Add COP1 single-precision arithmetic, moves, basic predicates and word conversions.
 - [x] Add exception entry, EPC, Cause.ExcCode, Cause.BD and BadVAddr.
-- [ ] Add table-driven differential coverage for branch/REGIMM, memory instructions and load/store corner cases.
-- [ ] Add full TLB translation, page-mask handling, refill/invalid/modification exceptions and address-space tests.
-- [ ] Add FPU rounding modes, exception flags, condition-code edge cases, denormal and NaN behavior.
-- [ ] Expand source-derived differential coverage to all remaining scalar branches, REGIMM and memory operations.
+- [x] Add source-derived differential suites for scalar branch/REGIMM, branch delay slots and memory instructions (21 memory opcodes, 1,008 memory vectors).
+- [x] Add opt-in TLB translation for 48 entries, including ASID/global matching, PageMask pairs, valid/dirty checks and refill/invalid/modification exception paths.
+- [x] Add REGIMM immediate-trap boundary tests, including Trap in a delay slot.
+- [x] Add COP1 FCR31 rounding modes, accumulator operations and initial exception-cause/sticky-flag handling.
+- [ ] Enable TLB translation in the normal guest execution path after BIOS virtual-memory setup is supported.
+- [ ] Expand differential coverage for PageMask sizes, ASID switches, timer timing, FPU NaNs/denormals and all COP1 exception combinations.
 - [ ] Verify the full core and XEX on the Xbox 360 PowerPC toolchain and hardware.
 
 ## 0.3 — VU and IOP
