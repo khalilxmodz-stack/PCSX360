@@ -2,7 +2,7 @@
 
 **PCSX360** is an experimental PlayStation 2 emulator port targeting the original Xbox 360. The intended console deliverable is a native **`.xex`** title.
 
-> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes, optional 48-entry TLB virtual-address translation, expanded COP0 exception paths, and a growing COP1 FPU implementation. Five source-derived differential suites check scalar integer, branch, MMI, accumulator and memory behavior against pinned PCSX2 source tables/semantics. The Xbox 360 XEX remains a bring-up title, not a playable PS2 emulator; it cannot yet boot a PS2 BIOS or games.
+> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes, optional 48-entry TLB virtual-address translation, expanded COP0 exception paths, and a growing COP1 FPU implementation. Five source-derived differential suites check scalar integer, branch, MMI, accumulator and memory behavior against pinned PCSX2 source tables/semantics. The Xbox 360 XEX now loads a user-supplied BIOS ROM and fetches the first instruction at the real reset vector. It remains a bring-up title, not a complete BIOS boot or playable PS2 emulator.
 
 ## Target and toolchain
 
@@ -19,6 +19,10 @@ The unrelated `nxdk` project targets the **original Xbox**, not Xbox 360, so it 
 ```sh
 git clone --recurse-submodules https://github.com/khalilxmodz-stack/PCSX360.git
 ```
+
+## BIOS setup
+
+The BIOS dump is user-provided and is not included in this repository or XEX. On Xbox 360, extract the uploaded ZIP and copy the `.bin` image as `Hdd:\\PCSX360\\bios.bin` or `Usb0:\\PCSX360\\bios.bin`. The title checks the HDD path first, then the USB path; a launch-argument path can override both.
 
 ## Build
 
@@ -42,11 +46,13 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 - COP0 register transfers, EE-visible Status/Config masks, Count/Compare timer interrupt, 48-entry TLB operations, guest-boot TLB activation, refill/invalid/modified exceptions, ERET and interrupt entry.
 - COP1 single-precision arithmetic, accumulator/multiply-add operations, FCR31 rounding modes and initial exception flags.
 - Exception entry with EPC, Cause.ExcCode, Cause.BD and BadVAddr handling.
-- A 32 MiB little-endian PS2 main-memory model with aligned 8/16/32/64/128-bit accessors and low-29-bit physical aliases.
+- A 32 MiB little-endian PS2 main-memory model plus a read-only BIOS ROM window at physical `0x1FC00000` (up to 4 MiB), including aligned 8/16/32/64/128-bit reads and low-29-bit physical aliases.
+- BIOS file loading from the Xbox 360 HDD/USB path, reset at `0xBFC00000`, enabled TLB translation, and KSEG0/KSEG1 direct aliases.
+- PS2 EE reset values for CP0 Status (`0x70400004`), Config (`0x440`), PRid (`0x2E20`), Random and Wired.
 - Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, branch/REGIMM forms, 21 memory instructions (1,008 vectors), all MMI table groups, randomized QFSRV shifts, seeded HI/LO accumulators, and dedicated COP0/COP1 suites.
 - PCSX2 and x360-sdk source revisions pinned as submodules.
 
-This is still an early emulator core, not a complete PS2 implementation. Remaining work includes BIOS ROM loading/mapping (the current Xbox title still uses a synthetic KSEG0 bootstrap), more TLB/CP0 timing tests, remaining PS2-specific COP1 corner cases; COP2/VU0/VU1; IOP; DMA; GS; SPU2; CDVD; save states; and the Xbox-specific integration needed to boot and run games.
+Host tests now cover all 48 TLB entries, ASID switching, seven legal PageMask sizes, TLBWI/TLBWR/TLBR/TLBP, Random/Wired, Count/Compare wrap and interrupt handling, ERET, BIOS reset-vector fetch and BEV exception-vector fetch. The Xbox title validates BIOS loading and executes only its first instruction; complete BIOS execution is not yet implemented. Remaining work includes more exact EE timer/event timing, remaining COP1 corner cases, COP2/VU0/VU1, IOP, DMA, GS, SPU2, CDVD, save states and the platform integration needed to boot games.
 
 ## Roadmap
 
