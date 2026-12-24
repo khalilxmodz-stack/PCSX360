@@ -979,8 +979,14 @@ void test_vu_conversion_flags_and_full_micro_memory() {
     vu0.set_vf(1U, {{0U, 0U, 0U, 0U}});
     check(vu0.load_micro_program(conversion_program), "VU DIV microinstruction loads");
     check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
-          vu0.q() == 0x7F7FFFFFU && (vu0.control(16U) & 0x830U) == 0x820U,
-          "VU DIV by zero sets Q, D and sticky DS status bits");
+          vu0.q() == 0U && (vu0.control(16U) & 0x830U) == 0U,
+          "VU DIV by zero holds Q and D/I status until FDIV retirement");
+    store_le32(conversion_program, 0U, (63U << 25U) | (14U << 6U)); // WAITQ
+    check(vu0.load_micro_program(conversion_program) &&
+          vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.q() == 0x7F7FFFFFU && (vu0.control(16U) & 0x830U) == 0x820U &&
+          vu0.micro_cycles() >= 8U,
+          "VU WAITQ retires Q and its D/I sticky flags after seven cycles");
 
     vu0.reset();
     check(vu0.write_micro32(0x0FF8U, 0U) &&
@@ -1055,8 +1061,18 @@ void test_vu_status_clip_rng_and_vif_registers() {
               pcsx360::VuStepStatus::Executed && vu0.vi(8U) == 0x00B5U,
           "VU FSOR combines STATUS with an immediate");
     check(run_lower(encode_lower(21U, 0U, 0U, 0U, 0x040U)) ==
-              pcsx360::VuStepStatus::Executed && (vu0.control(16U) & 0x0FFFU) == 0x075U,
-          "VU FSSET updates STATUS sticky flags and keeps lower flag bits");
+              pcsx360::VuStepStatus::Executed && (vu0.control(16U) & 0x0FFFU) == 0x065U,
+          "VU FSSET replaces bits 6..11 and preserves bits 0..5");
+    vu0.set_control(16U, 0x08A5U);
+    check(run_lower(encode_lower(22U, 12U, 0U, 1U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(12U) == 0x0800U,
+          "VU FSAND decodes immediate bit 11 and masks STATUS");
+    check(run_lower(encode_lower(23U, 13U, 0U, 0U, 0x100U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(13U) == 0x09A5U,
+          "VU FSOR merges an immediate with all twelve STATUS bits");
+    check(run_lower(encode_lower(21U, 0U, 0U, 1U, 0x040U)) ==
+              pcsx360::VuStepStatus::Executed && (vu0.control(16U) & 0x0FFFU) == 0x0865U,
+          "VU FSSET decodes immediate bit 11 and preserves lower six bits");
 
     const auto encode_clip = [](std::uint32_t op, std::uint32_t value) {
         return (op << 25U) | (value & 0x00FFFFFFU);
@@ -1095,6 +1111,152 @@ void test_vu_status_clip_rng_and_vif_registers() {
     check(run_lower(encode_lower(27U, 11U, 2U, 0U, 0U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(11U) == 0x204FU,
           "VU FMOR combines a VI register with MAC flags");
+
+    vu0.reset();
+    vu0.set_vf(1U, {{0U, 0U, 0x7F7FFFFFU, 0x3F800000U}});
+    vu0.set_vf(2U, {{0U, 0xBF800000U, 0x7F7FFFFFU, 0x3F800000U}});
+    const std::uint32_t mac_probe = (15U << 21U) | (2U << 16U) |
+                                    (1U << 11U) | (3U << 6U) | 40U;
+    check(vu0.execute_macro(mac_probe) == pcsx360::VuStepStatus::Executed &&
+          vu0.mac_flags() == 0x2048U && (vu0.control(16U) & 0x0F0FU) != 0U,
+          "VU MAC flag generation records per-lane zero, sign and sticky state");
+
+    std::array<std::uint8_t, 8> clip_program{};
+    vu0.set_vf(1U, {{0x40400000U, 0xC0400000U, 0x3F800000U, 0U}});
+    vu0.set_vf(2U, {{0U, 0U, 0U, 0x40000000U}});
+    const std::uint32_t clip_upper = (15U << 21U) | (2U << 16U) |
+                                     (1U << 11U) | (7U << 6U) | 63U;
+    store_le32(clip_program, 0U, 0U);
+    store_le32(clip_program, 4U, clip_upper);
+    check(vu0.load_micro_program(clip_program) &&
+          vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.clip_flags() == 0x09U,
+          "VU CLIP appends positive-X and negative-Y out-of-range flags");
+}
+
+
+void test_vu_efu_pipelines_xgkick_and_control_flags() {
+    pcsx360::VectorUnit vu0(false);
+    pcsx360::VectorUnit vu1(true);
+    std::array<std::uint8_t, 8> program{};
+
+    vu1.set_vf(1U, {{0x40400000U, 0x40800000U, 0x41400000U, 0x3F800000U}});
+    const std::uint32_t esadd = (60U << 25U) | (28U << 6U) | (1U << 11U);
+    store_le32(program, 0U, esadd);
+    store_le32(program, 4U, 0U);
+    check(vu1.load_micro_program(program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed && vu1.p() == 0U,
+          "VU1 ESADD schedules P without publishing it before EFU latency");
+    const std::uint32_t waitp = (63U << 25U) | (30U << 6U);
+    store_le32(program, 0U, waitp);
+    check(vu1.load_micro_program(program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.p() == 0x43290000U && vu1.micro_cycles() >= 12U,
+          "VU1 WAITP stalls until the 11-cycle ESADD result is visible");
+
+    const std::array<std::uint32_t, 13> efu_instructions{{
+        (60U << 25U) | (28U << 6U) | (1U << 11U),
+        (60U << 25U) | (29U << 6U) | (1U << 11U),
+        (60U << 25U) | (30U << 6U) | (1U << 11U),
+        (60U << 25U) | (31U << 6U) | (1U << 11U),
+        (61U << 25U) | (28U << 6U) | (1U << 11U),
+        (61U << 25U) | (29U << 6U) | (1U << 11U),
+        (61U << 25U) | (30U << 6U) | (1U << 11U),
+        (61U << 25U) | (31U << 6U) | (1U << 11U),
+        (62U << 25U) | (28U << 6U) | (1U << 11U),
+        (62U << 25U) | (29U << 6U) | (1U << 11U),
+        (62U << 25U) | (30U << 6U) | (1U << 11U),
+        (62U << 25U) | (31U << 6U) | (1U << 11U),
+        (63U << 25U) | (28U << 6U) | (1U << 11U)
+    }};
+    for (const auto instruction : efu_instructions) {
+        store_le32(program, 0U, instruction);
+        check(vu1.load_micro_program(program) &&
+              vu1.step_micro() == pcsx360::VuStepStatus::Executed,
+              "VU1 decodes every EFU table entry without an unsupported-opcode fault");
+    }
+
+    vu1.set_vi(3U, 0x0123U);
+    const std::uint32_t xgkick = (60U << 25U) | (27U << 6U) | (3U << 11U);
+    store_le32(program, 0U, xgkick);
+    check(vu1.load_micro_program(program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.xgkick_pending() && vu1.xgkick_address() == 0x1230U &&
+          (vu1.control(29U) & (1U << 12U)) != 0U,
+          "VU1 XGKICK queues the aligned VU-memory address and marks busy");
+    vu1.complete_xgkick();
+    check(!vu1.xgkick_pending() && (vu1.control(29U) & (1U << 12U)) == 0U,
+          "VU1 XGKICK busy status clears after GS/GIF completion is acknowledged");
+    store_le32(program, 0U, xgkick);
+    check(vu0.load_micro_program(program) &&
+          vu0.step_micro() == pcsx360::VuStepStatus::Executed && !vu0.xgkick_pending(),
+          "VU0 XGKICK slot remains a no-op");
+
+    store_le32(program, 0U, 0U);
+    store_le32(program, 4U, 0x20000000U);
+    check(vu0.load_micro_program(program) && vu0.run_micro(8U) == 1U &&
+          vu0.micro_running(),
+          "VU0 M flag yields one execution slice without ending the microprogram");
+
+    vu0.reset();
+    vu0.set_control(28U, 0x0004U);
+    store_le32(program, 4U, 0x10000000U);
+    check(vu0.load_micro_program(program) &&
+          vu0.step_micro() == pcsx360::VuStepStatus::Ended &&
+          (vu0.control(29U) & 0x2U) != 0U,
+          "VU0 D flag raises its enabled event and ends the execution slice");
+
+    vu0.reset();
+    vu0.set_control(28U, 0x0008U);
+    store_le32(program, 4U, 0x08000000U);
+    check(vu0.load_micro_program(program) &&
+          vu0.step_micro() == pcsx360::VuStepStatus::Ended &&
+          (vu0.control(29U) & 0x4U) != 0U,
+          "VU0 T flag raises its enabled event and ends the execution slice");
+
+    vu1.set_control(28U, 0x0400U);
+    store_le32(program, 4U, 0x10000000U);
+    check(vu1.load_micro_program(program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Ended &&
+          (vu1.control(29U) & 0x200U) != 0U,
+          "VU1 D flag uses the VU1-specific FBRST enable and event bit");
+}
+
+void test_vu_vf_interlocks_and_dual_issue_bypass() {
+    pcsx360::VectorUnit vu1(true);
+    std::array<std::uint8_t, 16> program{};
+    const std::uint32_t vadd = (15U << 21U) | (2U << 16U) |
+                               (1U << 11U) | (3U << 6U) | 40U;
+    const std::uint32_t sq_fs3 = (1U << 25U) | (3U << 11U);
+    store_le32(program, 0U, 0U);
+    store_le32(program, 4U, vadd);
+    store_le32(program, 8U, sq_fs3);
+    store_le32(program, 12U, 0U);
+    vu1.set_vf(1U, {{0x3F800000U, 0x40000000U, 0x40400000U, 0x40800000U}});
+    vu1.set_vf(2U, {{0x40000000U, 0x40400000U, 0x40800000U, 0x40A00000U}});
+    check(vu1.load_micro_program(program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed,
+          "VU1 issues an upper FMAC operation");
+    const std::uint64_t after_issue = vu1.micro_cycles();
+    check(vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.micro_cycles() >= after_issue + 4U,
+          "VU1 VF read-after-write interlock charges the FMAC latency");
+
+    vu1.reset();
+    std::array<std::uint8_t, 8> dual{};
+    const std::uint32_t sq = (1U << 25U) | (3U << 11U);
+    store_le32(dual, 0U, sq);
+    store_le32(dual, 4U, vadd);
+    vu1.set_vf(1U, {{0x3F800000U, 0x40000000U, 0x40400000U, 0x40800000U}});
+    vu1.set_vf(2U, {{0x40000000U, 0x40400000U, 0x40800000U, 0x40A00000U}});
+    vu1.set_vf(3U, {{0x41200000U, 0x41400000U, 0x41600000U, 0x41800000U}});
+    check(vu1.load_micro_program(dual) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed,
+          "VU dual-issue upper/lower pair executes");
+    std::uint32_t stored = 0U;
+    check(vu1.read_data32(0U, stored) && stored == 0x41200000U &&
+          vu1.vf(3U).lane[0] == 0x40400000U,
+          "VU lower SQ reads the pre-issue VF value while upper writes the new value");
 }
 
 void test_guest_runner_continues_through_bios_exception_vector() {
@@ -1779,6 +1941,8 @@ int main() {
     test_vu_macro_and_micro_execution();
     test_vu_conversion_flags_and_full_micro_memory();
     test_vu_status_clip_rng_and_vif_registers();
+    test_vu_efu_pipelines_xgkick_and_control_flags();
+    test_vu_vf_interlocks_and_dual_issue_bypass();
     test_vu_micro_lowerop_integer_decode();
     test_vu_micro_transfer_and_indexed_data_ops();
     test_vu_micro_halfword_memory_and_decrement_addressing();

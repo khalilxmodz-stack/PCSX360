@@ -22,6 +22,12 @@ The interpreter includes a useful but incomplete set of:
 
 Unsupported encodings are routed to the Reserved Instruction exception rather than silently treated as successful instructions.
 
+## VU0/VU1 execution status
+
+- The micro interpreter has distinct VU0/VU1 memory masks, E/M/D/T control handling, branch delay, Q/P producer-consumer waits, VF read-after-write timing, and control-flag interlocks.
+- DIV/SQRT/RSQRT use the FDIV path (7/7/13 cycles); WAITQ publishes Q and D/I status only when the pipe retires. The EFU table includes ESADD, ERSADD, ELENG, ERLENG, EATAN/EATANxy/EATANxz, ESUM, ERCPR, ESQRT, ERSQRT, ESIN and EEXP with the pinned PCSX2 interpreter latency values.
+- VU1 XGKICK queues an aligned VU1-memory address, sets the VPU busy bit, and exposes a completion hook for a future GIF/GS bridge. GIF tag parsing and Path 1 packet transfer are not yet implemented.
+
 ## MMI0–MMI3 instruction tables
 
 The interpreter now implements every non-reserved sub-opcode declared by the pinned PCSX2 tables for MMI0, MMI1, MMI2 and MMI3.
