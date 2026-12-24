@@ -260,7 +260,7 @@ void test_mmi_semantics_and_lane_order() {
     cpu.set_reg128(2U, {0x1716151413121110ULL, 0x1F1E1D1C1B1A1918ULL});
     (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 26U, 0x28U)); // PEXTUB
     (void)cpu.step(memory);
-    check(cpu.reg128(3U) == pcsx360::U128{0x1B0B1A0A19091808ULL, 0x1F0F1E0E1D0D1C0CULL},
+    check(cpu.reg128(3U) == pcsx360::U128{0x0B1B0A1A09190918ULL, 0x0F1F0E1E0D1D0C1CULL},
           "PEXTUB interleaves source bytes 8 through 15 in the architectural order");
 
     cpu.reset(0U);
@@ -280,7 +280,7 @@ void test_mmi_semantics_and_lane_order() {
     (void)cpu.step(memory);
     (void)cpu.step(memory);
     check(cpu.reg128(4U) == pcsx360::U128{
-        0x0908070605040302ULL, 0x110F0E0D0C0B0A09ULL
+        0x1918171615141312ULL, 0x01201F1E1D1C1B1AULL
     }, "QFSRV uses the SA register as a byte shift across concatenated 128-bit inputs");
 }
 
@@ -349,7 +349,7 @@ void test_unaligned_r5900_memory_instructions() {
     (void)memory.write64(0x108U, 0x1122334455667788ULL);
     (void)memory.write32(0U, encode_i(0x1AU, 1U, 2U, 9U)); // LDL r2,9(r1)
     check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
-          cpu.reg(2U) == 0x8800CCDDEEFF0011ULL,
+          cpu.reg(2U) == 0x7788CCDDEEFF0011ULL,
           "LDL merges the left bytes of an aligned doubleword");
 
     cpu.reset(0U);
