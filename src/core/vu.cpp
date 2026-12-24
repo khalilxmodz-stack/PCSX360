@@ -602,29 +602,24 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
     };
 
     switch (op) {
-    case 16U: { // FCEQ: VI[1] = (CLIP == immediate).
-        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
-                                        (instruction & 0x07FFU);
+    case 16U: { // FCEQ: VI[1] = (CLIP == 24-bit immediate).
+        const std::uint32_t immediate = instruction & 0x00FFFFFFU;
         vi_[1] = ((clip_flags_ & 0x00FFFFFFU) == immediate) ? 1U : 0U;
         return true;
     }
     case 17U: { // FCSET
-        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
-                                        (instruction & 0x07FFU);
-        clip_flags_ = immediate & 0x00FFFFFFU;
+        clip_flags_ = instruction & 0x00FFFFFFU;
         vi_[kRegClip] = clip_flags_;
         return true;
     }
     case 18U: { // FCAND
-        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
-                                        (instruction & 0x07FFU);
+        const std::uint32_t immediate = instruction & 0x00FFFFFFU;
         vi_[1] = ((clip_flags_ & immediate) != 0U) ? 1U : 0U;
         return true;
     }
     case 19U: { // FCOR
-        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
-                                        (instruction & 0x07FFU);
-        vi_[1] = (((clip_flags_ | immediate) & 0x00FFFFFFU) == 0x00FFFFFFU) ? 1U : 0U;
+        const std::uint32_t immediate = instruction & 0x00FFFFFFU;
+        vi_[1] = ((clip_flags_ | immediate) == 0x00FFFFFFU) ? 1U : 0U;
         return true;
     }
     case 20U: { // FSEQ

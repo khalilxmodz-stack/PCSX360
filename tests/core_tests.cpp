@@ -1048,25 +1048,28 @@ void test_vu_status_clip_rng_and_vif_registers() {
           "VU RGET copies current random state without advancing it");
 
     vu0.set_control(16U, 0x000000A5U);
-    check(run_lower(encode_lower(60U, 7U, 0U, 15U, (22U << 6U) | 60U | 0x05U)) ==
+    check(run_lower(encode_lower(22U, 7U, 0U, 0U, 0x005U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(7U) == 0x0005U,
           "VU FSAND reads the low 12 bits of STATUS with a 12-bit immediate");
-    check(run_lower(encode_lower(60U, 8U, 0U, 15U, (23U << 6U) | 60U | 0x010U)) ==
+    check(run_lower(encode_lower(23U, 8U, 0U, 0U, 0x010U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(8U) == 0x00B5U,
           "VU FSOR combines STATUS with an immediate");
-    check(run_lower(encode_lower(60U, 0U, 0U, 15U, (21U << 6U) | 60U | 0x040U)) ==
-              pcsx360::VuStepStatus::Executed && (vu0.control(16U) & 0x0FFFU) == 0x045U,
+    check(run_lower(encode_lower(21U, 0U, 0U, 0U, 0x040U)) ==
+              pcsx360::VuStepStatus::Executed && (vu0.control(16U) & 0x0FFFU) == 0x075U,
           "VU FSSET updates STATUS sticky flags and keeps lower flag bits");
 
-    check(run_lower(encode_lower(60U, 0U, 0U, 15U, (17U << 6U) | 60U | 0x155U)) ==
+    const auto encode_clip = [](std::uint32_t op, std::uint32_t value) {
+        return (op << 25U) | (value & 0x00FFFFFFU);
+    };
+    check(run_lower(encode_clip(17U, 0x000155U)) ==
               pcsx360::VuStepStatus::Executed && vu0.control(18U) == 0x155U,
-          "VU FCSET updates CLIP");
-    check(run_lower(encode_lower(60U, 1U, 0U, 15U, (28U << 6U) | 60U)) ==
+          "VU FCSET updates all 24 CLIP bits");
+    check(run_lower(encode_lower(28U, 1U, 0U, 0U, 0U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 0x155U,
-          "VU FCGET returns the lower 12 CLIP bits in the selected VI register");
-    check(run_lower(encode_lower(60U, 0U, 0U, 15U, (16U << 6U) | 60U | 0x155U)) ==
+          "VU FCGET returns the lower 12 CLIP bits in VI[It]");
+    check(run_lower(encode_clip(16U, 0x000155U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
-          "VU FCEQ compares CLIP with the encoded immediate into VI1");
+          "VU FCEQ compares CLIP with the 24-bit encoded immediate into VI1");
 }
 
 void test_guest_runner_continues_through_bios_exception_vector() {
