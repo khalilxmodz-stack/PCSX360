@@ -25,9 +25,10 @@
 - [x] Add REGIMM immediate-trap boundary tests, including Trap in a delay slot.
 - [x] Add COP1 FCR31 rounding modes, accumulator operations and initial exception-cause/sticky-flag handling.
 - [x] Enable TLB translation before the normal guest entry path; keep KSEG0/KSEG1 direct-mapped.
-- [ ] Add BIOS ROM loading/mapping and verify the real 0xBFC00000 reset vector.
+- [x] Add user-supplied BIOS ROM loading, read-only mapping at physical 0x1FC00000, KSEG0/KSEG1 aliases and the 0xBFC00000 reset-vector fetch test.
 - [x] Add source-derived COP0 TLB register/probe and COP1 single-precision differential suites.
-- [ ] Expand coverage for TLBWR replacement edges, timer timing, FPU NaNs/denormals and remaining COP1 exception combinations.
+- [x] Add host tests for all 48 TLB entries, ASID switching, seven legal PageMask sizes, TLBWI/TLBWR/TLBR/TLBP, Random/Wired, Count/Compare wrap, interrupt entry and ERET.
+- [ ] Expand exact EE timer/event timing, FPU NaNs/denormals and remaining COP1 exception combinations.
 - [ ] Verify the full core and XEX on the Xbox 360 PowerPC toolchain and hardware.
 
 ## 0.3 — VU and IOP
@@ -43,7 +44,7 @@
 - [ ] SPU2 audio path.
 - [ ] CDVD and virtual memory-card support.
 - [ ] Controller mapping and input.
-- [ ] BIOS loading from a user-supplied dump.
+- [x] Load a user-supplied BIOS dump (the BIOS file remains external to source control).
 
 ## 0.5 — Performance and compatibility
 
