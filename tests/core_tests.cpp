@@ -715,6 +715,31 @@ void test_cop1_accumulator_rounding_and_exceptions() {
           (cpu.fcr31() & (1U << 5U)) != 0U,
           "FCR31 records divide-by-zero cause and sticky flag");
 }
+    cpu.reset(0U);
+    cpu.set_reg(1U, 16777217U);
+    (void)memory.write32(0U, encode_cop1_move(4U, 1U, 1U)); // MTC1 integer bits to f1
+    (void)memory.write32(4U, (0x11U << 26U) | (20U << 21U) |
+                         (1U << 11U) | (3U << 6U) | 0x20U); // CVT.S.W f3,f1
+    (void)cpu.run(memory, 2U);
+    check(std::bit_cast<float>(cpu.fpr(3U)) == 16777216.0F &&
+          (cpu.fcr31() & (1U << 12U)) != 0U &&
+          (cpu.fcr31() & (1U << 2U)) != 0U,
+          "CVT.S.W rounds unrepresentable integer and records sticky inexact state");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 16777217U);
+    cpu.set_reg(2U, 1U << 7U); // Enable inexact exception.
+    (void)memory.write32(0U, encode_cop1_move(4U, 1U, 1U));
+    (void)memory.write32(4U, encode_cop1_move(6U, 2U, 31U));
+    (void)memory.write32(8U, (0x11U << 26U) | (20U << 21U) |
+                         (1U << 11U) | (3U << 6U) | 0x20U);
+    (void)cpu.run(memory, 2U);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::FloatingPoint &&
+          (cpu.fcr31() & (1U << 12U)) != 0U,
+          "enabled CVT.S.W inexact condition raises Floating Point exception");
+
+}
 
 void test_cop0_count_compare_timer_interrupt() {
     pcsx360::Ps2Memory memory(4096U);
