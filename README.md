@@ -2,7 +2,7 @@
 
 **PCSX360** is an experimental PlayStation 2 emulator port targeting the original Xbox 360. The intended console deliverable is a native **`.xex`** title.
 
-> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes, optional 48-entry TLB virtual-address translation, expanded COP0 exception paths, and a growing COP1 FPU implementation. Five source-derived differential suites check scalar integer, branch, MMI, accumulator and memory behavior against pinned PCSX2 source tables/semantics. The Xbox 360 XEX now loads a user-supplied BIOS ROM and fetches the first instruction at the real reset vector. It remains a bring-up title, not a complete BIOS boot or playable PS2 emulator.
+> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes, optional 48-entry TLB virtual-address translation, expanded COP0 exception paths, and a growing COP1 FPU implementation. Seven source-derived differential suites check scalar integer, branch, MMI, accumulator and memory behavior against pinned PCSX2 source tables/semantics. The Xbox 360 XEX now loads a user-supplied BIOS ROM and fetches the first instruction at the real reset vector. It remains a bring-up title, not a complete BIOS boot or playable PS2 emulator.
 
 ## Target and toolchain
 
@@ -22,7 +22,7 @@ git clone --recurse-submodules https://github.com/khalilxmodz-stack/PCSX360.git
 
 ## BIOS setup
 
-The BIOS dump is user-provided and is not included in this repository or XEX. On Xbox 360, extract the uploaded ZIP and copy the `.bin` image as `Hdd:\\PCSX360\\bios.bin` or `Usb0:\\PCSX360\\bios.bin`. The title checks the HDD path first, then the USB path; a launch-argument path can override both.
+The BIOS dump is user-provided and is not included in this repository or XEX. On Xbox 360, extract the uploaded ZIP and copy the `.bin` image as `Hdd:\PCSX360\bios.bin` or `Usb0:\PCSX360\bios.bin`. The title checks the HDD path first, then the USB path; a launch-argument path can override both.
 
 ## Build
 
