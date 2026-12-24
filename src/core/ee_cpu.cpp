@@ -126,7 +126,8 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     sa_ = 0;
     // Enable the EE, FPU and VU coprocessor access bits for the initial kernel state.
     cp0_[kCp0Status] = kStatusCU0 | kStatusCU1 | kStatusCU2;
-    cp0_[15] = 0x00002E20U; // Processor ID / revision (development placeholder).
+    cp0_[15] = 0x00002E20U; // R5900 Processor ID / revision.
+    cp0_[16] = 0x00000440U; // PS2 EE Config reset value.
     cp0_[1] = 47U; // Random starts at the last EE TLB slot; Wired defaults to zero.
     tlb_translation_enabled_ = false;
     pc_ = entry_point;
@@ -140,6 +141,18 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
 
 void EeCpu::reset_for_guest_boot(std::uint32_t entry_point) noexcept {
     reset(entry_point);
+    tlb_translation_enabled_ = true;
+}
+
+void EeCpu::reset_for_bios_boot() noexcept {
+    reset(0xBFC00000U);
+    // PCSX2's EE cpuReset() state: Config=0x440, Status has CU0/CU1/CU2,
+    // BEV and TS set, and ERL marks the reset-level error state.
+    cp0_[kCp0Status] = 0x70400004U;
+    cp0_[16] = 0x00000440U;
+    cp0_[15] = 0x00002E20U;
+    cp0_[1] = 47U;
+    cp0_[6] = 0U;
     tlb_translation_enabled_ = true;
 }
 
@@ -268,10 +281,17 @@ void EeCpu::raise_exception(EeExceptionCode code, std::uint32_t instruction_pc,
         cp0_[kCp0BadVAddr] = bad_address;
 
     cp0_[kCp0Status] |= kStatusEXL;
-    const bool use_refill_vector = tlb_refill && !already_exl;
-    const std::uint32_t vector = (status & kStatusBEV) != 0U
-        ? (use_refill_vector ? 0xBFC00200U : 0xBFC00380U)
-        : (use_refill_vector ? 0x80000000U : 0x80000180U);
+    // Match the EE's BEV bootstrap vectors: TLB refill at +0x200,
+    // general exceptions at +0x380, and interrupt entry at +0x400.
+    std::uint32_t vector_offset = 0x180U;
+    if (!already_exl && tlb_refill)
+        vector_offset = 0U;
+    else if (!already_exl && code == EeExceptionCode::Interrupt)
+        vector_offset = 0x200U;
+    const std::uint32_t vector_base = (status & kStatusBEV) != 0U
+        ? 0xBFC00200U
+        : 0x80000000U;
+    const std::uint32_t vector = vector_base + vector_offset;
     pc_ = vector;
     next_pc_ = vector + 4U;
     branch_delay_pending_ = false;
