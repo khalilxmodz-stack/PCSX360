@@ -48,7 +48,8 @@ def expected_result(function: int, fs_bits: int, ft_bits: int) -> tuple[int, int
     elif function == 0x07:
         result = fs_bits ^ 0x80000000
     elif function == 0x16:
-        result = float_to_bits(fs / math.sqrt(ft))
+        # PCSX2 calls sqrtf first, then performs a rounded single-precision divide.
+        result = float_to_bits(fs / f32(math.sqrt(ft)))
     elif function == 0x28:
         result = float_to_bits(max(fs, ft))
     elif function == 0x29:
