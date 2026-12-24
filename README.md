@@ -22,7 +22,7 @@ git clone --recurse-submodules https://github.com/khalilxmodz-stack/PCSX360.git
 
 ## BIOS setup
 
-The BIOS dump is user-provided and is not included in this repository or XEX. On Xbox 360, extract the uploaded ZIP and copy the `.bin` image as `Hdd:\PCSX360\bios.bin` or `Usb0:\PCSX360\bios.bin`. The title checks the HDD path first, then the USB path; a launch-argument path can override both.
+The BIOS dump is user-provided and is not included in this repository or XEX. On Xbox 360, extract the uploaded ZIP and place `bios.bin` beside `pcsx360.xex` in the title launch folder (`game:\\bios.bin`). This works whether the launch folder is on internal storage or USB.
 
 ## Build
 
