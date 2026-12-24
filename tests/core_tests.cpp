@@ -618,7 +618,7 @@ void test_bios_rom_mapping_and_boot() {
           memory.read32(0x9FC00000U, cached) &&
           memory.read32(0xBFC00000U, uncached) &&
           physical == cached && cached == uncached &&
-          physical == encode_i(0x09U, 0U, 1U, 7U),
+          physical == encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status),
           "BIOS ROM is visible at physical, KSEG0 and KSEG1 aliases");
     check(!memory.write32(pcsx360::Ps2Memory::kBiosPhysicalBase, 0U) &&
           !memory.write32(0xBFC00000U, 0U),
@@ -636,10 +636,28 @@ void test_bios_rom_mapping_and_boot() {
     check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
           (cpu.cp0(pcsx360::EeCpu::kCp0Status) & (1U << 2U)) == 0U,
           "EE fetches the reset instruction and clears ERL through MTC0 Status");
-    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+    const auto bios_exception = cpu.step(memory);
+    if (bios_exception != pcsx360::EeStepStatus::ExceptionRaised ||
+        cpu.last_exception() != pcsx360::EeExceptionCode::ReservedInstruction ||
+        cpu.pc() != 0xBFC00380U) {
+        std::cerr << "BIOS_EXCEPTION_DEBUG step=" << static_cast<unsigned>(bios_exception)
+                  << " exception=" << static_cast<unsigned>(cpu.last_exception())
+                  << " pc=0x" << std::hex << cpu.pc()
+                  << " status=0x" << cpu.cp0(12U)
+                  << " cause=0x" << cpu.cp0(13U)
+                  << " epc=0x" << cpu.cp0(14U) << std::dec << '\\n';
+    }
+    check(bios_exception == pcsx360::EeStepStatus::ExceptionRaised &&
           cpu.last_exception() == pcsx360::EeExceptionCode::ReservedInstruction &&
           cpu.pc() == 0xBFC00380U,
           "BEV general exception redirects execution into the BIOS vector");
+    if (cpu.pc() != 0xBFC00384U || cpu.reg(2U) != 9U) {
+        std::cerr << "BIOS_DEBUG pc=0x" << std::hex << cpu.pc()
+                  << " status=0x" << cpu.cp0(12U)
+                  << " cause=0x" << cpu.cp0(13U)
+                  << " epc=0x" << cpu.cp0(14U)
+                  << " r2=0x" << cpu.reg(2U) << std::dec << '\\n';
+    }
     check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(2U) == 9U,
           "EE fetches and executes an exception-vector instruction from BIOS ROM");
 
@@ -793,6 +811,23 @@ void test_tlb_asid_switching_and_page_mask_sizes() {
             emit(encode_cop0(4U, 4U, 3U)) &&
             emit(0x42000002U);
         const bool loaded = installed && emit(encode_i(0x23U, 6U, 7U, 0U));
+        if (!loaded || cpu.reg(7U) != marker) {
+            std::cerr << "PAGEMASK_DEBUG mask=0x" << std::hex << page_mask
+                      << " size=0x" << page_size
+                      << " va=0x" << virtual_address
+                      << " pa=0x" << physical_address
+                      << " marker=0x" << marker
+                      << " r7=0x" << cpu.reg(7U)
+                      << " pc=0x" << cpu.pc()
+                      << " status=0x" << cpu.cp0(12U)
+                      << " cause=0x" << cpu.cp0(13U)
+                      << " badv=0x" << cpu.cp0(8U)
+                      << " index=0x" << cpu.cp0(0U)
+                      << " pagemask=0x" << cpu.cp0(5U)
+                      << " entryhi=0x" << cpu.cp0(10U)
+                      << " lo0=0x" << cpu.cp0(2U)
+                      << " lo1=0x" << cpu.cp0(3U) << std::dec << '\\n';
+        }
         check(loaded && cpu.reg(7U) == marker,
               "legal PageMask selects the correct even/odd page and aligned PFN");
     }
