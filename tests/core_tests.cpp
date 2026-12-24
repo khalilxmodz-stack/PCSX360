@@ -681,6 +681,67 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
           "CTC2/CFC2 round-trip the VU0 R control register");
 }
 
+
+void test_vu_micro_branch_delay_and_immediate_issue() {
+    pcsx360::VectorUnit vu(false);
+    std::array<std::uint8_t, 48> program{};
+    const std::uint32_t branch = (32U << 25U) | 3U; // B to TPC + 24 bytes.
+    const std::uint32_t delay = (8U << 25U) | (1U << 16U) | 7U;
+    const std::uint32_t skipped = (8U << 25U) | (2U << 16U) | 99U;
+    const std::uint32_t target = (8U << 25U) | (3U << 16U) | 11U;
+    const std::uint32_t ebit = 0x40000000U;
+    store_le32(program, 0U, branch);
+    store_le32(program, 4U, 0U);
+    store_le32(program, 8U, delay);
+    store_le32(program, 12U, 0U);
+    store_le32(program, 16U, skipped);
+    store_le32(program, 20U, 0U);
+    store_le32(program, 24U, skipped);
+    store_le32(program, 28U, 0U);
+    store_le32(program, 32U, target);
+    store_le32(program, 36U, ebit);
+    store_le32(program, 40U, 0U);
+    store_le32(program, 44U, 0U);
+    check(vu.load_micro_program(program), "VU branch-delay program loads");
+    const auto a = vu.step_micro();
+    const auto b = vu.step_micro();
+    check(a == pcsx360::VuStepStatus::Executed &&
+          b == pcsx360::VuStepStatus::Executed && vu.micro_pc() == 32U,
+          "VU relative branch takes effect after exactly one delay-slot microinstruction");
+    const auto c = vu.step_micro();
+    const auto d = vu.step_micro();
+    check(c == pcsx360::VuStepStatus::Executed && d == pcsx360::VuStepStatus::Ended,
+          "VU branch target executes and the E-bit drains its delay cycle");
+    check(vu.vi(1U) == 7U && vu.vi(2U) == 0U && vu.vi(3U) == 11U,
+          "VU branch executes delay and target instructions while skipping fall-through code");
+
+    pcsx360::VectorUnit immediate_vu(false);
+    std::array<std::uint8_t, 8> immediate_program{};
+    constexpr std::uint32_t immediate_word = 0x89ABCDEFU;
+    store_le32(immediate_program, 0U, immediate_word);
+    store_le32(immediate_program, 4U, 0x80000000U); // Upper I bit: lower word is immediate data.
+    check(immediate_vu.load_micro_program(immediate_program),
+          "VU immediate microinstruction program loads");
+    check(immediate_vu.step_micro() == pcsx360::VuStepStatus::Executed &&
+          immediate_vu.control(21U) == immediate_word,
+          "VU upper I flag transfers the lower word into VI[I] instead of decoding it");
+}
+
+void test_ee_bc2_condition_uses_vpu_status_bit() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.vu0().set_vi(29U, 1U << 8U); // PCSX2 CP2COND bit.
+    (void)memory.write32(0U, (0x12U << 26U) | (8U << 21U) | (1U << 16U) | 2U); // BC2T +2
+    (void)memory.write32(4U, 0U);
+    (void)memory.write32(8U, encode_i(0x09U, 0U, 1U, 1U));
+    (void)memory.write32(12U, encode_i(0x09U, 0U, 2U, 2U));
+    const auto result = cpu.run(memory, 3U);
+    check(result.status == pcsx360::EeStepStatus::Executed &&
+          cpu.reg(1U) == 0U && cpu.reg(2U) == 2U,
+          "BC2T reads VPU_STAT bit 8 and follows the COP2 delay-slot branch");
+}
+
 void test_vu_macro_and_micro_execution() {
     pcsx360::VectorUnit vu0(false);
     pcsx360::VectorUnit vu1(true);
@@ -1347,6 +1408,8 @@ int main() {
     test_bios_reset_stub_runs_through_branch_and_jump();
     test_guest_runner_continues_through_bios_exception_vector();
     test_vu_macro_and_micro_execution();
+    test_vu_micro_branch_delay_and_immediate_issue();
+    test_ee_bc2_condition_uses_vpu_status_bit();
     test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
     test_bios_rom_mapping_and_boot();
     test_tlb_all_48_entries_and_register_commands();
