@@ -1,5 +1,6 @@
 #include "pcsx360/ee_cpu.hpp"
 #include "pcsx360/memory.hpp"
+#include "pcsx360/vu.hpp"
 
 #include <array>
 #include <bit>
@@ -602,6 +603,81 @@ void store_le32(std::array<std::uint8_t, 0x500>& image, std::size_t offset,
         image[offset + lane] = static_cast<std::uint8_t>(value >> (lane * 8U));
 }
 
+
+void write_le64(std::array<std::uint8_t, 16>& bytes, std::size_t offset,
+                std::uint64_t value) {
+    for (unsigned int lane = 0; lane < 8U; ++lane)
+        bytes[offset + lane] = static_cast<std::uint8_t>(value >> (lane * 8U));
+}
+
+void test_bios_reset_stub_runs_through_branch_and_jump() {
+    pcsx360::Ps2Memory memory;
+    std::array<std::uint8_t, 0x900> bios{};
+    store_le32(bios, 0x000U, encode_cop0(0U, 26U, pcsx360::EeCpu::kCp0Status)); // MFC0 k0,Status
+    store_le32(bios, 0x004U, 0U);                                             // NOP
+    store_le32(bios, 0x008U, encode_i(0x0AU, 26U, 1U, 0x59U));                 // SLTI at,k0,0x59
+    store_le32(bios, 0x00CU, encode_i(0x05U, 1U, 0U, 5U));                    // BNE at,zero,+5
+    store_le32(bios, 0x010U, 0U);                                             // Delay slot
+    store_le32(bios, 0x014U, encode_i(0x0FU, 0U, 26U, 0xBFC0U));              // LUI k0,0xBFC0
+    store_le32(bios, 0x018U, encode_i(0x0DU, 26U, 26U, 0x0800U));             // ORI k0,k0,0x800
+    store_le32(bios, 0x01CU, encode_r(26U, 0U, 0U, 0x08U));                    // JR k0
+    store_le32(bios, 0x020U, 0U);                                             // JR delay slot
+    check(memory.load_bios(bios), "synthetic reset-vector stub loads into BIOS ROM");
+
+    pcsx360::EeCpu cpu;
+    cpu.reset_for_bios_boot();
+    const auto result = cpu.run_guest(memory, 9U);
+    check(result.instructions == 9U && result.exceptions == 0U &&
+          result.status == pcsx360::EeStepStatus::Executed,
+          "guest runner continues through normal BIOS branches and delay slots");
+    check(cpu.pc() == 0xBFC00800U,
+          "BIOS reset stub branches to its second-stage entry at 0xBFC00800");
+    check(cpu.last_instruction_pc() == 0xBFC00020U && cpu.last_instruction() == 0U,
+          "EE exposes the last fetched BIOS instruction for startup diagnostics");
+}
+
+void test_vu_macro_and_micro_execution() {
+    pcsx360::VectorUnit vu0(false);
+    pcsx360::VectorUnit vu1(true);
+    check(vu0.data_memory_size() == 0x1000U && vu0.program_memory_size() == 0x1000U,
+          "VU0 exposes its 4 KiB data and microprogram memories");
+    check(vu1.data_memory_size() == 0x4000U && vu1.program_memory_size() == 0x4000U,
+          "VU1 exposes its 16 KiB data and microprogram memories");
+
+    vu0.set_vf(1U, {{0x3F800000U, 0x40000000U, 0x40400000U, 0x40800000U}});
+    vu0.set_vf(2U, {{0x40000000U, 0x40400000U, 0x40800000U, 0x40A00000U}});
+    const std::uint32_t vadd = (31U << 21U) | (2U << 16U) | (1U << 11U) |
+                               (3U << 6U) | 40U;
+    check(vu0.execute_macro(vadd) == pcsx360::VuStepStatus::Executed,
+          "VU0 executes the PCSX2-indexed VADD macro instruction");
+    check(vu0.vf(3U).lane == std::array<std::uint32_t, 4>{
+              0x40400000U, 0x40A00000U, 0x40E00000U, 0x41100000U},
+          "VU0 VADD writes all four destination lanes");
+
+    vu0.set_vi(1U, 0U);
+    std::array<std::uint8_t, 16> micro{};
+    const std::uint32_t lower_iaddiu = (8U << 25U) | (1U << 16U) | 7U;
+    const std::uint32_t upper_e = 0x40000000U; // E bit, upper NOP with no destination mask.
+    for (unsigned int b = 0; b < 4U; ++b) {
+        micro[b] = static_cast<std::uint8_t>(lower_iaddiu >> (b * 8U));
+        micro[4U + b] = static_cast<std::uint8_t>(upper_e >> (b * 8U));
+    }
+    check(vu0.load_micro_program(micro), "VU0 accepts a two-cycle microprogram");
+    const auto first = vu0.step_micro();
+    const auto second = vu0.step_micro();
+    check(first == pcsx360::VuStepStatus::Executed &&
+          second == pcsx360::VuStepStatus::Ended && !vu0.micro_running(),
+          "VU0 micro interpreter retires the delay cycle after the E-bit");
+    check(vu0.vi(1U) == 7U && vu0.micro_cycles() == 2U,
+          "VU0 micro interpreter executes IADDIU and updates its VI register");
+
+    check(vu1.write_data32(0x1000U, 0x12345678U),
+          "VU1 can address its extended data-memory range");
+    std::uint32_t vu1_word = 0U;
+    check(vu1.read_data32(0x1000U, vu1_word) && vu1_word == 0x12345678U,
+          "VU1 reads from its extended data-memory range");
+}
+
 void test_bios_rom_mapping_and_boot() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x500> bios{};
@@ -1195,6 +1271,8 @@ int main() {
     test_unaligned_r5900_memory_instructions();
     test_branch_likely_annuls_delay_slot();
     test_ee_tlb_translation_and_fault_classes();
+    test_bios_reset_stub_runs_through_branch_and_jump();
+    test_vu_macro_and_micro_execution();
     test_bios_rom_mapping_and_boot();
     test_tlb_all_48_entries_and_register_commands();
     test_tlb_asid_switching_and_page_mask_sizes();
