@@ -2,7 +2,7 @@
 
 **PCSX360** is an experimental PlayStation 2 emulator port targeting the original Xbox 360. The intended console deliverable is a native **`.xex`** title.
 
-> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes in the pinned PCSX2 table, HI/LO banks, basic COP0/COP1 behavior, and exception/interrupt plumbing. Source-derived differential suites compare MMI results against the pinned PCSX2 source. The Xbox 360 XEX remains a bring-up title, not a playable PS2 emulator; it cannot yet boot a PS2 BIOS or games.
+> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes, optional 48-entry TLB virtual-address translation, expanded COP0 exception paths, and a growing COP1 FPU implementation. Five source-derived differential suites check scalar integer, branch, MMI, accumulator and memory behavior against pinned PCSX2 source tables/semantics. The Xbox 360 XEX remains a bring-up title, not a playable PS2 emulator; it cannot yet boot a PS2 BIOS or games.
 
 ## Target and toolchain
 
@@ -39,14 +39,14 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 - A host-testable 128-bit EE register file with 64-bit scalar lanes and 128-bit packed-lane access.
 - R5900 scalar integer arithmetic, shifts, branches/delay slots, multiply/divide, HI/LO and secondary HI1/LO1 banks.
 - All currently table-declared MMI0–MMI3 instruction slots, including packed arithmetic, saturation, comparisons, shuffles, HI/LO accumulator operations and QFSRV.
-- COP0 register transfers, status/cause/EPC, Count/Compare basics, TLB register operations/probe state, ERET, and maskable interrupt entry.
-- COP1 single-precision arithmetic, moves, basic comparisons and conversions.
+- COP0 register transfers, status/cause/EPC, Count/Compare timer interrupt, 48-entry TLB operations, opt-in virtual address translation, refill/invalid/modified exceptions, ERET and interrupt entry.
+- COP1 single-precision arithmetic, accumulator/multiply-add operations, FCR31 rounding modes and initial exception flags.
 - Exception entry with EPC, Cause.ExcCode, Cause.BD and BadVAddr handling.
 - A 32 MiB little-endian PS2 main-memory model with aligned 8/16/32/64/128-bit accessors and low-29-bit physical aliases.
-- Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, all MMI table groups, randomized QFSRV shifts and seeded HI/LO accumulator state.
+- Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, branch/REGIMM forms, 21 memory instructions (1,008 vectors), all MMI table groups, randomized QFSRV shifts and seeded HI/LO accumulator state.
 - PCSX2 and x360-sdk source revisions pinned as submodules.
 
-This is still an early emulator core, not a complete PS2 implementation. Remaining work includes differential coverage for scalar branches, REGIMM, memory instructions and load/store edge cases; complete TLB address translation and exception timing; PS2-accurate COP0/COP1 corner cases; COP2/VU0/VU1; IOP; DMA; GS; SPU2; CDVD; BIOS boot; save states; and the Xbox-specific integration needed to boot and run games.
+This is still an early emulator core, not a complete PS2 implementation. Remaining work includes enabling TLB translation during the normal guest boot path, more TLB/CP0 timing tests, PS2-accurate COP1 corner cases; COP2/VU0/VU1; IOP; DMA; GS; SPU2; CDVD; BIOS boot; save states; and the Xbox-specific integration needed to boot and run games.
 
 ## Roadmap
 
