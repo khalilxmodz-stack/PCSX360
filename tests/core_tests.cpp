@@ -384,6 +384,73 @@ void test_branch_likely_annuls_delay_slot() {
           "not-taken BEQL annuls its delay slot");
 }
 
+void test_mmi_halfword_accumulator_lane_order() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+
+    const pcsx360::U128 rs{
+        0x0004000300020001ULL,
+        0x0008000700060005ULL
+    };
+    const pcsx360::U128 rt{
+        0x0028001E0014000AULL,
+        0x00500046003C0032ULL
+    };
+    cpu.set_reg128(1U, rs);
+    cpu.set_reg128(2U, rt);
+
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 16U, 0x09U)); // PMADDH
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, "PMADDH executes");
+    auto result = cpu.reg128(3U);
+    check(static_cast<std::uint32_t>(result.lo) == 10U, "PMADDH lane 0 accumulates into LO word 0");
+    check(static_cast<std::uint32_t>(result.lo >> 32U) == 90U, "PMADDH lane 2 accumulates into HI word 0");
+    check(static_cast<std::uint32_t>(result.hi) == 250U, "PMADDH lane 4 accumulates into LO word 2");
+    check(static_cast<std::uint32_t>(result.hi >> 32U) == 490U, "PMADDH lane 6 accumulates into HI word 2");
+
+    cpu.reset(0U);
+    cpu.set_reg128(1U, rs);
+    cpu.set_reg128(2U, rt);
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 20U, 0x09U)); // PMSUBH
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, "PMSUBH executes");
+    result = cpu.reg128(3U);
+    check(static_cast<std::uint32_t>(result.lo) == 0xFFFFFFF6U, "PMSUBH lane 0 subtracts into LO word 0");
+    check(static_cast<std::uint32_t>(result.lo >> 32U) == 0xFFFFFFA6U, "PMSUBH lane 2 subtracts into HI word 0");
+    check(static_cast<std::uint32_t>(result.hi) == 0xFFFFFF06U, "PMSUBH lane 4 subtracts into LO word 2");
+    check(static_cast<std::uint32_t>(result.hi >> 32U) == 0xFFFFFE16U, "PMSUBH lane 6 subtracts into HI word 2");
+
+    cpu.reset(0U);
+    cpu.set_reg128(1U, rs);
+    cpu.set_reg128(2U, rt);
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 28U, 0x09U)); // PMULTH
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, "PMULTH executes");
+    result = cpu.reg128(3U);
+    check(static_cast<std::uint32_t>(result.lo) == 10U, "PMULTH returns product lane 0");
+    check(static_cast<std::uint32_t>(result.lo >> 32U) == 90U, "PMULTH returns product lane 2");
+    check(static_cast<std::uint32_t>(result.hi) == 250U, "PMULTH returns product lane 4");
+    check(static_cast<std::uint32_t>(result.hi >> 32U) == 490U, "PMULTH returns product lane 6");
+}
+
+void test_mmi_div1_does_not_write_rd() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, 17U);
+    cpu.set_reg(2U, 5U);
+    cpu.set_reg(3U, 0xA5A5A5A5A5A5A5A5ULL);
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 0U, 0x1AU)); // DIV1
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, "DIV1 executes");
+    check(cpu.reg(3U) == 0xA5A5A5A5A5A5A5A5ULL, "DIV1 leaves the encoded rd field untouched");
+    check(cpu.lo128().hi == 3U && cpu.hi128().hi == 2U, "DIV1 updates upper LO1/HI1 bank");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 7U);
+    cpu.set_reg(2U, 3U);
+    (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 0U, 0x18U)); // MULT1
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, "MULT1 executes");
+    check(cpu.reg(3U) == 21U, "MULT1 writes its LO1 result to rd");
+}
+
 void test_cop0_registers_and_exceptions() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -454,6 +521,8 @@ int main() {
     test_load_store();
     test_hi_lo_multiply_divide_and_banks();
     test_mmi_packed_word_operations();
+    test_mmi_halfword_accumulator_lane_order();
+    test_mmi_div1_does_not_write_rd();
     test_mmi_table_coverage_against_pcsx2_layout();
     test_mmi_semantics_and_lane_order();
     test_missing_r5900_integer_instructions();
