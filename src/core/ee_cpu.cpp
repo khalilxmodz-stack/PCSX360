@@ -187,7 +187,7 @@ void EeCpu::set_interrupt_line(unsigned int line, bool asserted) noexcept {
 
 bool EeCpu::interrupt_pending() const noexcept {
     const std::uint32_t status = cp0_[kCp0Status];
-    if ((status & kStatusIE) == 0U || (status & (kStatusEXL | kStatusERL)) != 0U)
+    if ((status & (kStatusIE | (1U << 16U))) != (kStatusIE | (1U << 16U)) || (status & (kStatusEXL | kStatusERL)) != 0U)
         return false;
     const std::uint32_t pending = cp0_[kCp0Cause] & kCauseIPMask;
     const std::uint32_t enabled = (status >> 8U) & 0xFFU;
@@ -272,7 +272,7 @@ void EeCpu::update_tlb_probe() noexcept {
     }
 }
 
-EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction) noexcept {
+EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept {
     const std::uint32_t cop_rs = kRs(instruction);
     const std::uint32_t rt = kRt(instruction);
     const std::uint32_t rd = kRd(instruction);
@@ -324,7 +324,7 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction) noexcept {
         return EeStepStatus::Executed;
     }
     if (cop_rs != 16U) {
-        raise_exception(EeExceptionCode::ReservedInstruction, pc_ - 4U, false);
+        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
         return EeStepStatus::ExceptionRaised;
     }
 
@@ -375,9 +375,9 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction) noexcept {
     return EeStepStatus::ExceptionRaised;
 }
 
-EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction) noexcept {
+EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept {
     if (!coprocessor_usable(1U)) {
-        raise_exception(EeExceptionCode::CoprocessorUnusable, pc_ - 4U, false);
+        raise_exception(EeExceptionCode::CoprocessorUnusable, instruction_pc, in_delay_slot);
         return EeStepStatus::ExceptionRaised;
     }
 
@@ -1004,15 +1004,17 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
     case 0x0F: write_reg32_sign_extended(rt,kImm(instruction)<<16U); return EeStepStatus::Executed;
     case 0x10:
         if(!coprocessor_usable(0U)) return exception(EeExceptionCode::CoprocessorUnusable);
-        return execute_cop0(instruction);
+        return execute_cop0(instruction,instruction_pc,in_delay_slot);
     case 0x11:
-        return execute_cop1(instruction);
+        return execute_cop1(instruction,instruction_pc,in_delay_slot);
     case 0x19: { // DADDIU
         const std::uint64_t sum=lhs+static_cast<std::uint64_t>(static_cast<std::int64_t>(immediate));
         write_reg64(rt,sum); return EeStepStatus::Executed;
     }
-    case 0x1C:
-        return execute_mmi(instruction);
+    case 0x1C: {
+        const EeStepStatus status=execute_mmi(instruction);
+        return status==EeStepStatus::UnsupportedInstruction ? exception(EeExceptionCode::ReservedInstruction) : status;
+    }
     case 0x1E: case 0x1F: case 0x20: case 0x21: case 0x23:
     case 0x24: case 0x25: case 0x27: case 0x28: case 0x29:
     case 0x2B: case 0x31: case 0x36: case 0x37: case 0x39:
