@@ -127,6 +127,7 @@ private:
     std::array<TlbEntry, 48> tlb_{};
     std::array<std::uint32_t, 32> fpr_{};
     std::uint32_t fcr31_{0x01000001U};
+    float fpu_accumulator_{};
     std::uint32_t sa_{};
 
     std::uint32_t pc_{};
