@@ -952,8 +952,8 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
                     static_cast<std::int32_t>(lane_s16(a, half + 1U)) * lane_s16(b, half + 1U);
                 const std::int32_t sum = first +
                     static_cast<std::int32_t>(lane_s16(a, half)) * lane_s16(b, half);
-                U128& accumulator = (pair == 0U || pair == 2U) ? lo_ : hi_;
-                const unsigned word = pair < 2U ? pair : pair;
+                U128& accumulator = (pair & 1U) == 0U ? lo_ : hi_;
+                const unsigned word = pair < 2U ? 0U : 2U;
                 put32(accumulator, word, static_cast<std::uint32_t>(sum));
                 put32(accumulator, word + 1U, static_cast<std::uint32_t>(first));
             }
@@ -979,8 +979,8 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
                     static_cast<std::int32_t>(lane_s16(a, half + 1U)) * lane_s16(b, half + 1U);
                 const std::int32_t difference = first -
                     static_cast<std::int32_t>(lane_s16(a, half)) * lane_s16(b, half);
-                U128& accumulator = (pair == 0U || pair == 2U) ? lo_ : hi_;
-                const unsigned word = pair < 2U ? pair : pair;
+                U128& accumulator = (pair & 1U) == 0U ? lo_ : hi_;
+                const unsigned word = pair < 2U ? 0U : 2U;
                 put32(accumulator, word, static_cast<std::uint32_t>(difference));
                 put32(accumulator, word + 1U, ~static_cast<std::uint32_t>(first));
             }
