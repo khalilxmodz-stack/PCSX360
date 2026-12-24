@@ -1198,117 +1198,166 @@ EeStepStatus EeCpu::execute_memory(Ps2Memory& memory, std::uint32_t instruction,
     const std::uint32_t base = kRs(instruction);
     const std::uint32_t target = kRt(instruction);
     const std::uint32_t address = static_cast<std::uint32_t>(gpr_[base].lo +
-                                      static_cast<std::uint64_t>(static_cast<std::int64_t>(kSImm(instruction))));
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(kSImm(instruction))));
     std::uint8_t byte = 0;
     std::uint16_t half = 0;
     std::uint32_t word = 0;
     std::uint64_t dword = 0;
     std::uint64_t high = 0;
 
+    const auto load_fault = [&]() {
+        raise_exception(EeExceptionCode::AddressLoad, instruction_pc, in_delay_slot, address);
+        return EeStepStatus::ExceptionRaised;
+    };
+    const auto store_fault = [&]() {
+        raise_exception(EeExceptionCode::AddressStore, instruction_pc, in_delay_slot, address);
+        return EeStepStatus::ExceptionRaised;
+    };
+
     switch (opcode) {
+    case 0x1A: { // LDL
+        const unsigned shift = address & 7U;
+        if (!memory.read64(address & ~7U, dword)) return load_fault();
+        const std::uint64_t mask = 0x00FFFFFFFFFFFFFFULL >> (shift * 8U);
+        write_reg64(target, (gpr_[target].lo & mask) | (dword << (56U - shift * 8U)));
+        return EeStepStatus::Executed;
+    }
+    case 0x1B: { // LDR
+        const unsigned shift = address & 7U;
+        if (!memory.read64(address & ~7U, dword)) return load_fault();
+        const std::uint64_t mask = shift == 0U ? 0ULL : (0xFFFFFFFFFFFFFFFFULL << (64U - shift * 8U));
+        write_reg64(target, (gpr_[target].lo & mask) | (dword >> (shift * 8U)));
+        return EeStepStatus::Executed;
+    }
+    case 0x1E: // LQ; the EE silently aligns quadword addresses down.
+        if (!memory.read128(address & ~0xFU, dword, high)) return load_fault();
+        write_reg128(target, {dword, high});
+        return EeStepStatus::Executed;
+    case 0x1F: // SQ; the EE silently aligns quadword addresses down.
+        if (!memory.write128(address & ~0xFU, gpr_[target].lo, gpr_[target].hi)) return store_fault();
+        return EeStepStatus::Executed;
     case 0x20: // LB
     case 0x24: // LBU
-        if (!memory.read8(address, byte)) {
-            raise_exception(EeExceptionCode::AddressLoad,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
-        write_reg64(target, opcode==0x20U ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int8_t>(byte))) : byte);
+        if (!memory.read8(address, byte)) return load_fault();
+        write_reg64(target, opcode == 0x20U
+            ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int8_t>(byte)))
+            : byte);
         return EeStepStatus::Executed;
     case 0x21: // LH
     case 0x25: // LHU
-        if (!memory.read16(address, half)) {
-            raise_exception(EeExceptionCode::AddressLoad,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
-        write_reg64(target, opcode==0x21U ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>(half))) : half);
+        if (!memory.read16(address, half)) return load_fault();
+        write_reg64(target, opcode == 0x21U
+            ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>(half)))
+            : half);
         return EeStepStatus::Executed;
+    case 0x22: { // LWL
+        const unsigned shift = address & 3U;
+        if (!memory.read32(address & ~3U, word)) return load_fault();
+        const std::uint32_t mask = 0x00FFFFFFU >> (shift * 8U);
+        const std::uint32_t value = (static_cast<std::uint32_t>(gpr_[target].lo) & mask) |
+                                    (word << (24U - shift * 8U));
+        write_reg32_sign_extended(target, value);
+        return EeStepStatus::Executed;
+    }
     case 0x23: // LW
     case 0x27: // LWU
-        if (!memory.read32(address, word)) {
-            raise_exception(EeExceptionCode::AddressLoad,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
-        write_reg64(target, opcode==0x23U ? sign_extend32(word) : word);
+        if (!memory.read32(address, word)) return load_fault();
+        write_reg64(target, opcode == 0x23U ? sign_extend32(word) : word);
         return EeStepStatus::Executed;
-    case 0x37: // LD
-        if (!memory.read64(address,dword)) {
-            raise_exception(EeExceptionCode::AddressLoad,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
-        write_reg64(target,dword);
+    case 0x26: { // LWR; for non-zero shifts the upper 32 bits of the low lane are preserved.
+        const unsigned shift = address & 3U;
+        if (!memory.read32(address & ~3U, word)) return load_fault();
+        const std::uint32_t mask = shift == 0U ? 0U : (0xFFFFFFFFU << (32U - shift * 8U));
+        const std::uint32_t value = (static_cast<std::uint32_t>(gpr_[target].lo) & mask) |
+                                    (word >> (shift * 8U));
+        if (shift == 0U) write_reg32_sign_extended(target, value);
+        else write_reg64(target, (gpr_[target].lo & 0xFFFFFFFF00000000ULL) | value);
         return EeStepStatus::Executed;
-    case 0x1E: // LQ
-        if (!memory.read128(address,dword,high)) {
-            raise_exception(EeExceptionCode::AddressLoad,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
-        write_reg128(target,{dword,high});
-        return EeStepStatus::Executed;
+    }
     case 0x28: // SB
-        if (!memory.write8(address,static_cast<std::uint8_t>(gpr_[target].lo))) {
-            raise_exception(EeExceptionCode::AddressStore,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
+        if (!memory.write8(address, static_cast<std::uint8_t>(gpr_[target].lo))) return store_fault();
         return EeStepStatus::Executed;
     case 0x29: // SH
-        if (!memory.write16(address,static_cast<std::uint16_t>(gpr_[target].lo))) {
-            raise_exception(EeExceptionCode::AddressStore,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
+        if (!memory.write16(address, static_cast<std::uint16_t>(gpr_[target].lo))) return store_fault();
         return EeStepStatus::Executed;
+    case 0x2A: { // SWL
+        const unsigned shift = address & 3U;
+        const std::uint32_t aligned = address & ~3U;
+        if (!memory.read32(aligned, word)) return store_fault();
+        const std::uint32_t mask = 0xFFFFFF00U << (shift * 8U);
+        const std::uint32_t value = (static_cast<std::uint32_t>(gpr_[target].lo) >> (24U - shift * 8U)) |
+                                    (word & mask);
+        if (!memory.write32(aligned, value)) return store_fault();
+        return EeStepStatus::Executed;
+    }
     case 0x2B: // SW
-        if (!memory.write32(address,static_cast<std::uint32_t>(gpr_[target].lo))) {
-            raise_exception(EeExceptionCode::AddressStore,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
+        if (!memory.write32(address, static_cast<std::uint32_t>(gpr_[target].lo))) return store_fault();
         return EeStepStatus::Executed;
-    case 0x3F: // SD
-        if (!memory.write64(address,gpr_[target].lo)) {
-            raise_exception(EeExceptionCode::AddressStore,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
+    case 0x2C: { // SDL
+        const unsigned shift = address & 7U;
+        const std::uint32_t aligned = address & ~7U;
+        if (!memory.read64(aligned, dword)) return store_fault();
+        const std::uint64_t mask = 0xFFFFFFFFFFFFFF00ULL << (shift * 8U);
+        const std::uint64_t value = (gpr_[target].lo >> (56U - shift * 8U)) | (dword & mask);
+        if (!memory.write64(aligned, value)) return store_fault();
         return EeStepStatus::Executed;
-    case 0x1F: // SQ
-        if (!memory.write128(address,gpr_[target].lo,gpr_[target].hi)) {
-            raise_exception(EeExceptionCode::AddressStore,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
+    }
+    case 0x2D: { // SDR
+        const unsigned shift = address & 7U;
+        const std::uint32_t aligned = address & ~7U;
+        if (!memory.read64(aligned, dword)) return store_fault();
+        const std::uint64_t mask = shift == 0U ? 0ULL : ((1ULL << (shift * 8U)) - 1ULL);
+        const std::uint64_t value = (gpr_[target].lo << (shift * 8U)) | (dword & mask);
+        if (!memory.write64(aligned, value)) return store_fault();
+        return EeStepStatus::Executed;
+    }
+    case 0x2E: { // SWR
+        const unsigned shift = address & 3U;
+        const std::uint32_t aligned = address & ~3U;
+        if (!memory.read32(aligned, word)) return store_fault();
+        const std::uint32_t mask = shift == 0U ? 0U : ((1U << (shift * 8U)) - 1U);
+        const std::uint32_t value = (static_cast<std::uint32_t>(gpr_[target].lo) << (shift * 8U)) |
+                                    (word & mask);
+        if (!memory.write32(aligned, value)) return store_fault();
+        return EeStepStatus::Executed;
+    }
+    case 0x2F: // CACHE is not observable in this memory model.
+    case 0x33: // PREF
         return EeStepStatus::Executed;
     case 0x31: // LWC1
         if (!coprocessor_usable(1U)) {
-            raise_exception(EeExceptionCode::CoprocessorUnusable,instruction_pc,in_delay_slot);
+            raise_exception(EeExceptionCode::CoprocessorUnusable, instruction_pc, in_delay_slot);
             return EeStepStatus::ExceptionRaised;
         }
-        if (!memory.read32(address,word)) {
-            raise_exception(EeExceptionCode::AddressLoad,instruction_pc,in_delay_slot,address);
+        if (!memory.read32(address, word)) return load_fault();
+        fpr_[target] = word;
+        return EeStepStatus::Executed;
+    case 0x36: // LQC2 (VU register file is not connected yet)
+    case 0x3E: // SQC2
+        if (!coprocessor_usable(2U)) {
+            raise_exception(EeExceptionCode::CoprocessorUnusable, instruction_pc, in_delay_slot);
             return EeStepStatus::ExceptionRaised;
         }
-        fpr_[target]=word;
+        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
+        return EeStepStatus::ExceptionRaised;
+    case 0x37: // LD
+        if (!memory.read64(address, dword)) return load_fault();
+        write_reg64(target, dword);
         return EeStepStatus::Executed;
     case 0x39: // SWC1
         if (!coprocessor_usable(1U)) {
-            raise_exception(EeExceptionCode::CoprocessorUnusable,instruction_pc,in_delay_slot);
+            raise_exception(EeExceptionCode::CoprocessorUnusable, instruction_pc, in_delay_slot);
             return EeStepStatus::ExceptionRaised;
         }
-        if (!memory.write32(address,fpr_[target])) {
-            raise_exception(EeExceptionCode::AddressStore,instruction_pc,in_delay_slot,address);
-            return EeStepStatus::ExceptionRaised;
-        }
+        if (!memory.write32(address, fpr_[target])) return store_fault();
         return EeStepStatus::Executed;
-    case 0x36: // LQC2 (VU register file not wired yet)
-    case 0x3E: // SQC2
-        if (!coprocessor_usable(2U)) {
-            raise_exception(EeExceptionCode::CoprocessorUnusable,instruction_pc,in_delay_slot);
-            return EeStepStatus::ExceptionRaised;
-        }
-        raise_exception(EeExceptionCode::ReservedInstruction,instruction_pc,in_delay_slot);
-        return EeStepStatus::ExceptionRaised;
+    case 0x3F: // SD
+        if (!memory.write64(address, gpr_[target].lo)) return store_fault();
+        return EeStepStatus::Executed;
     default:
-        break;
+        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
+        return EeStepStatus::ExceptionRaised;
     }
-
-    raise_exception(EeExceptionCode::ReservedInstruction,instruction_pc,in_delay_slot);
-    return EeStepStatus::ExceptionRaised;
 }
 
 EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
@@ -1440,38 +1489,52 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
         }
         case 0x0A: if(rhs==0U) write_reg64(rd,lhs); return EeStepStatus::Executed; // MOVZ
         case 0x0B: if(rhs!=0U) write_reg64(rd,lhs); return EeStepStatus::Executed; // MOVN
+        case 0x28: write_reg64(rd, sa_); return EeStepStatus::Executed; // MFSA
+        case 0x29: sa_ = static_cast<std::uint32_t>(lhs) & 0xFU; return EeStepStatus::Executed; // MTSA
+        case 0x30: if(static_cast<std::int64_t>(lhs)>=static_cast<std::int64_t>(rhs)) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TGE
+        case 0x31: if(lhs>=rhs) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TGEU
+        case 0x32: if(static_cast<std::int64_t>(lhs)<static_cast<std::int64_t>(rhs)) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TLT
+        case 0x33: if(lhs<rhs) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TLTU
+        case 0x34: if(lhs==rhs) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TEQ
+        case 0x36: if(lhs!=rhs) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TNE
         case 0x38: write_reg64(rd,rhs<<shift); return EeStepStatus::Executed;
         case 0x3A: write_reg64(rd,rhs>>shift); return EeStepStatus::Executed;
         case 0x3B: write_reg64(rd,static_cast<std::uint64_t>(static_cast<std::int64_t>(rhs)>>shift)); return EeStepStatus::Executed;
         case 0x3C: write_reg64(rd,rhs<<(shift+32U)); return EeStepStatus::Executed;
         case 0x3E: write_reg64(rd,rhs>>(shift+32U)); return EeStepStatus::Executed;
         case 0x3F: write_reg64(rd,static_cast<std::uint64_t>(static_cast<std::int64_t>(rhs)>>(shift+32U))); return EeStepStatus::Executed;
-        case 0x34: if(static_cast<std::int64_t>(lhs)>=static_cast<std::int64_t>(rhs)) return EeStepStatus::Executed; else return exception(EeExceptionCode::Breakpoint); // TLT
-        case 0x36: if(static_cast<std::int64_t>(lhs)!=static_cast<std::int64_t>(rhs)) return EeStepStatus::Executed; else return exception(EeExceptionCode::Breakpoint); // TNE
         default: return exception(EeExceptionCode::ReservedInstruction);
         }
     case 0x01: { // REGIMM
-        const std::uint32_t kind=rt;
-        const std::int64_t signed_lhs=static_cast<std::int64_t>(lhs);
-        const bool negative=signed_lhs<0;
-        bool recognized=true, take=false, likely=false;
-        std::uint32_t link=0;
-        switch(kind){
-        case 0: take=negative; break; // BLTZ
-        case 1: take=!negative; break; // BGEZ
-        case 2: take=negative; likely=true; break; // BLTZL
-        case 3: take=!negative; likely=true; break; // BGEZL
-        case 16: take=negative; link=31; break; // BLTZAL
-        case 17: take=!negative; link=31; break; // BGEZAL
-        case 18: take=negative; likely=true; link=31; break;
-        case 19: take=!negative; likely=true; link=31; break;
-        default: recognized=false; break;
+        const std::uint32_t kind = rt;
+        const std::int64_t signed_lhs = static_cast<std::int64_t>(lhs);
+        const bool negative = signed_lhs < 0;
+        bool recognized = true, take = false, likely = false;
+        std::uint32_t link = 0;
+        switch (kind) {
+        case 0: take = negative; break; // BLTZ
+        case 1: take = !negative; break; // BGEZ
+        case 2: take = negative; likely = true; break; // BLTZL
+        case 3: take = !negative; likely = true; break; // BGEZL
+        case 8: if (signed_lhs >= immediate) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TGEI
+        case 9: if (lhs >= static_cast<std::uint64_t>(static_cast<std::int64_t>(immediate))) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TGEIU
+        case 10: if (signed_lhs < immediate) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TLTI
+        case 11: if (lhs < static_cast<std::uint64_t>(static_cast<std::int64_t>(immediate))) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TLTIU
+        case 12: if (signed_lhs == immediate) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TEQI
+        case 14: if (signed_lhs != immediate) return exception(EeExceptionCode::Trap); return EeStepStatus::Executed; // TNEI
+        case 16: take = negative; link = 31U; break; // BLTZAL
+        case 17: take = !negative; link = 31U; break; // BGEZAL
+        case 18: take = negative; likely = true; link = 31U; break; // BLTZALL
+        case 19: take = !negative; likely = true; link = 31U; break; // BGEZALL
+        case 24: sa_ = (static_cast<std::uint32_t>(lhs) & 0xFU) ^ (kImm(instruction) & 0xFU); return EeStepStatus::Executed; // MTSAB
+        case 25: sa_ = ((static_cast<std::uint32_t>(lhs) & 0x7U) ^ (kImm(instruction) & 0x7U)) << 1U; return EeStepStatus::Executed; // MTSAH
+        default: recognized = false; break;
         }
-        if(!recognized) return exception(EeExceptionCode::ReservedInstruction);
-        if(in_delay_slot) return exception(EeExceptionCode::ReservedInstruction);
-        if(link!=0U) write_reg64(link,static_cast<std::uint64_t>(instruction_pc)+8U);
-        if(take) schedule_branch(pc_+static_cast<std::uint32_t>(immediate*4));
-        else if(likely) annul_delay_slot();
+        if (!recognized) return exception(EeExceptionCode::ReservedInstruction);
+        if (in_delay_slot) return exception(EeExceptionCode::ReservedInstruction);
+        if (link != 0U) write_reg64(link, static_cast<std::uint64_t>(instruction_pc) + 8U);
+        if (take) schedule_branch(pc_ + static_cast<std::uint32_t>(immediate * 4));
+        else if (likely) annul_delay_slot();
         return EeStepStatus::Executed;
     }
     case 0x02: case 0x03: { // J / JAL
@@ -1510,6 +1573,13 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
         return execute_cop0(instruction,instruction_pc,in_delay_slot);
     case 0x11:
         return execute_cop1(instruction,instruction_pc,in_delay_slot);
+    case 0x18: { // DADDI
+        const std::uint64_t addend = static_cast<std::uint64_t>(static_cast<std::int64_t>(immediate));
+        const std::uint64_t sum = lhs + addend;
+        if (add_overflow64(lhs, addend, sum)) return exception(EeExceptionCode::Overflow);
+        write_reg64(rt, sum);
+        return EeStepStatus::Executed;
+    }
     case 0x19: { // DADDIU
         const std::uint64_t sum=lhs+static_cast<std::uint64_t>(static_cast<std::int64_t>(immediate));
         write_reg64(rt,sum); return EeStepStatus::Executed;
@@ -1518,10 +1588,13 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
         const EeStepStatus status=execute_mmi(instruction);
         return status==EeStepStatus::UnsupportedInstruction ? exception(EeExceptionCode::ReservedInstruction) : status;
     }
-    case 0x1E: case 0x1F: case 0x20: case 0x21: case 0x23:
-    case 0x24: case 0x25: case 0x27: case 0x28: case 0x29:
-    case 0x2B: case 0x31: case 0x36: case 0x37: case 0x39:
-    case 0x3E: case 0x3F:
+    case 0x1A: case 0x1B: case 0x1E: case 0x1F:
+    case 0x20: case 0x21: case 0x22: case 0x23:
+    case 0x24: case 0x25: case 0x26: case 0x27:
+    case 0x28: case 0x29: case 0x2A: case 0x2B:
+    case 0x2C: case 0x2D: case 0x2E: case 0x2F:
+    case 0x31: case 0x33: case 0x36: case 0x37:
+    case 0x39: case 0x3E: case 0x3F:
         return execute_memory(memory,instruction,instruction_pc,in_delay_slot);
     case 0x12: // COP2 is gated even though VU register execution is not wired yet.
         if(!coprocessor_usable(2U)) return exception(EeExceptionCode::CoprocessorUnusable);
