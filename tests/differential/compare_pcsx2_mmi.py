@@ -52,8 +52,9 @@ ALIASES = {"PEXT LW": "PEXTLW", "PEXT LH": "PEXTLH", "PEXT LB": "PEXTLB"}
 
 
 def strip_cpp_comments(source: str) -> str:
-    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
-    return re.sub(r"//.*", "", source)
+    # Remove line comments first: upstream comments may themselves mention /*.
+    source = re.sub(r"//.*", "", source)
+    return re.sub(r"/\*.*?\*/", "", source, flags=re.S)
 
 
 def parse_table(source: str, table_name: str) -> list[str]:
