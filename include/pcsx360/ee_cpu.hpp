@@ -8,11 +8,33 @@
 
 namespace pcsx360 {
 
+// The EE has 128-bit general registers. The two 64-bit halves are kept explicit
+// so the interpreter also builds on the Xbox 360's 32-bit PowerPC ABI.
+struct U128 {
+    std::uint64_t lo{};
+    std::uint64_t hi{};
+
+    friend constexpr bool operator==(const U128&, const U128&) = default;
+};
+
 enum class EeStepStatus : std::uint8_t {
     Executed,
     Halted,
+    ExceptionRaised,
     UnsupportedInstruction,
     MemoryFault,
+};
+
+enum class EeExceptionCode : std::uint8_t {
+    Interrupt = 0,
+    AddressLoad = 4,
+    AddressStore = 5,
+    Syscall = 8,
+    Breakpoint = 9,
+    ReservedInstruction = 10,
+    CoprocessorUnusable = 11,
+    Overflow = 12,
+    FloatingPoint = 15,
 };
 
 struct EeRunResult {
@@ -22,27 +44,81 @@ struct EeRunResult {
 
 class EeCpu final {
 public:
+    static constexpr std::uint32_t kCp0Status = 12;
+    static constexpr std::uint32_t kCp0Cause = 13;
+    static constexpr std::uint32_t kCp0Epc = 14;
+    static constexpr std::uint32_t kCp0BadVAddr = 8;
+
     void reset(std::uint32_t entry_point = 0) noexcept;
     [[nodiscard]] EeStepStatus step(Ps2Memory& memory) noexcept;
     [[nodiscard]] EeRunResult run(Ps2Memory& memory, std::size_t instruction_budget) noexcept;
 
+    // Compatibility accessor returns the low 64 bits. reg128() exposes all lanes.
     [[nodiscard]] std::uint64_t reg(std::size_t index) const noexcept;
+    [[nodiscard]] U128 reg128(std::size_t index) const noexcept;
     void set_reg(std::size_t index, std::uint64_t value) noexcept;
+    void set_reg128(std::size_t index, U128 value) noexcept;
+
+    [[nodiscard]] U128 hi128() const noexcept;
+    [[nodiscard]] U128 lo128() const noexcept;
+    [[nodiscard]] std::uint64_t hi() const noexcept;
+    [[nodiscard]] std::uint64_t lo() const noexcept;
+
+    [[nodiscard]] std::uint32_t cp0(std::size_t index) const noexcept;
+    void set_interrupt_line(unsigned int line, bool asserted) noexcept;
+    [[nodiscard]] bool interrupt_pending() const noexcept;
+
+    [[nodiscard]] std::uint32_t fpr(std::size_t index) const noexcept;
+    [[nodiscard]] std::uint32_t fcr31() const noexcept;
+    [[nodiscard]] EeExceptionCode last_exception() const noexcept;
+    [[nodiscard]] std::uint64_t exception_count() const noexcept;
 
     [[nodiscard]] std::uint32_t pc() const noexcept;
     [[nodiscard]] std::uint64_t cycles() const noexcept;
     [[nodiscard]] bool halted() const noexcept;
 
 private:
-    [[nodiscard]] static std::int64_t sign_extend16(std::uint32_t value) noexcept;
-    void write_reg(std::uint32_t index, std::uint64_t value) noexcept;
+    struct TlbEntry {
+        std::uint32_t page_mask{};
+        std::uint32_t entry_hi{};
+        std::uint32_t entry_lo0{};
+        std::uint32_t entry_lo1{};
+    };
 
-    std::array<std::uint64_t, 32> gpr_{};
-    std::uint64_t hi_{};
-    std::uint64_t lo_{};
+    void write_reg64(std::uint32_t index, std::uint64_t value) noexcept;
+    void write_reg32_sign_extended(std::uint32_t index, std::uint32_t value) noexcept;
+    void write_reg128(std::uint32_t index, U128 value) noexcept;
+    void raise_exception(EeExceptionCode code, std::uint32_t instruction_pc,
+                         bool in_delay_slot, std::uint32_t bad_address = 0) noexcept;
+    void schedule_branch(std::uint32_t target) noexcept;
+    void annul_delay_slot() noexcept;
+    [[nodiscard]] bool coprocessor_usable(unsigned int coprocessor) const noexcept;
+    [[nodiscard]] bool add_overflow64(std::uint64_t lhs, std::uint64_t rhs,
+                                      std::uint64_t result) const noexcept;
+    [[nodiscard]] bool sub_overflow64(std::uint64_t lhs, std::uint64_t rhs,
+                                      std::uint64_t result) const noexcept;
+    [[nodiscard]] EeStepStatus execute_mmi(std::uint32_t instruction) noexcept;
+    [[nodiscard]] EeStepStatus execute_cop0(std::uint32_t instruction) noexcept;
+    [[nodiscard]] EeStepStatus execute_cop1(std::uint32_t instruction) noexcept;
+    [[nodiscard]] EeStepStatus execute_memory(Ps2Memory& memory, std::uint32_t instruction,
+                                               std::uint32_t instruction_pc,
+                                               bool in_delay_slot) noexcept;
+    void update_tlb_probe() noexcept;
+
+    std::array<U128, 32> gpr_{};
+    U128 hi_{};
+    U128 lo_{};
+    std::array<std::uint32_t, 32> cp0_{};
+    std::array<TlbEntry, 48> tlb_{};
+    std::array<std::uint32_t, 32> fpr_{};
+    std::uint32_t fcr31_{0x01000001U};
+
     std::uint32_t pc_{};
     std::uint32_t next_pc_{4};
     std::uint64_t cycles_{};
+    std::uint64_t exception_count_{};
+    EeExceptionCode last_exception_{EeExceptionCode::ReservedInstruction};
+    bool branch_delay_pending_{};
     bool halted_{};
 };
 
