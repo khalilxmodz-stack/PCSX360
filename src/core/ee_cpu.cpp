@@ -513,7 +513,18 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
 
     if (fmt == 20U && function == 0x20U) { // CVT.S.W
         const std::int32_t integer = static_cast<std::int32_t>(fpr_[fs]);
-        fpr_[fd] = std::bit_cast<std::uint32_t>(static_cast<float>(integer));
+        const float converted = static_cast<float>(integer);
+        if (static_cast<double>(converted) != static_cast<double>(integer)) {
+            fcr31_ = (fcr31_ & ~0x0003F000U) | (1U << 12U);
+            fcr31_ |= 1U << 2U;
+            if ((fcr31_ & (1U << 7U)) != 0U) {
+                raise_exception(EeExceptionCode::FloatingPoint, instruction_pc, in_delay_slot);
+                return EeStepStatus::ExceptionRaised;
+            }
+        } else {
+            fcr31_ &= ~0x0003F000U;
+        }
+        fpr_[fd] = std::bit_cast<std::uint32_t>(converted);
         return EeStepStatus::Executed;
     }
     if (fmt != 16U) {
@@ -528,6 +539,7 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
 
     constexpr std::uint32_t kFpuCauseMask = 0x0003F000U;
     constexpr std::uint32_t kFpuFlagMask = 0x0000007CU;
+    fcr31_ &= ~kFpuCauseMask; // Cause bits describe the most recent FP operation.
     const auto record_fpu_conditions = [&](std::uint32_t causes) {
         if (causes == 0U)
             return false;
@@ -548,15 +560,6 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
         return 0U;
     };
 
-    if (fmt == 20U && function == 0x20U) { // CVT.S.W
-        const std::int32_t integer = static_cast<std::int32_t>(fpr_[fs]);
-        const float converted = static_cast<float>(integer);
-        if (static_cast<double>(converted) != static_cast<double>(integer) &&
-            record_fpu_conditions(1U << 12U))
-            return EeStepStatus::ExceptionRaised;
-        fpr_[fd] = std::bit_cast<std::uint32_t>(converted);
-        return EeStepStatus::Executed;
-    }
     if (fmt != 16U) {
         raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
         return EeStepStatus::ExceptionRaised;
