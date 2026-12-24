@@ -17,7 +17,7 @@ The console target uses [openpak/x360-sdk](https://github.com/openpak/x360-sdk),
 Requirements on Ubuntu/WSL Debian: CMake, Ninja, Python 3, GNU make, GCC build prerequisites, and enough disk space for the binutils/GCC/newlib source and build trees.
 
 ```sh
-git clone https://github.com/openpak/x360-sdk.git third_party/x360-sdk
+git submodule update --init third_party/x360-sdk
 export PREFIX="$HOME/xsdk-gcc"
 export WORK="$HOME/xsdk-gcc-work"
 export JOBS=2
