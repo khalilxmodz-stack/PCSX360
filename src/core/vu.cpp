@@ -234,6 +234,18 @@ void VectorUnit::wait_for_p() noexcept {
     retire_pipelines();
 }
 
+void VectorUnit::wait_for_q_before_issue() noexcept {
+    if (q_pipeline_.pending && micro_cycles_ < q_pipeline_.ready_cycle)
+        micro_cycles_ = q_pipeline_.ready_cycle - 1U;
+    retire_pipelines();
+}
+
+void VectorUnit::wait_for_p_before_issue() noexcept {
+    if (p_pipeline_.pending && micro_cycles_ < p_pipeline_.ready_cycle)
+        micro_cycles_ = p_pipeline_.ready_cycle - 1U;
+    retire_pipelines();
+}
+
 void VectorUnit::schedule_q_result(std::uint32_t value, std::uint32_t status,
                                    std::uint32_t latency) noexcept {
     wait_for_q();
@@ -1180,7 +1192,7 @@ VuStepStatus VectorUnit::step_micro() noexcept {
             wait_for_vf_read(upper_ft, 1U << (upper_op & 3U));
         } else if (upper_op == 28U || upper_op == 32U || upper_op == 33U ||
                    upper_op == 36U || upper_op == 37U) {
-            wait_for_q();
+            wait_for_q_before_issue();
         } else if (upper_op < 40U) {
             wait_for_vi_read(kRegI);
         } else {
@@ -1200,7 +1212,7 @@ VuStepStatus VectorUnit::step_micro() noexcept {
         case 7U:
             if (bank == 0U) {
                 wait_for_vf_read(upper_fs, upper_mask);
-                wait_for_q();
+                wait_for_q_before_issue();
             } else if (bank == 1U) {
                 wait_for_vf_read(upper_fs, upper_mask);
             } else if (bank == 2U) {
@@ -1214,7 +1226,7 @@ VuStepStatus VectorUnit::step_micro() noexcept {
             break;
         case 8U: case 9U:
             wait_for_vf_read(upper_fs, upper_mask);
-            if (bank <= 1U) wait_for_q();
+            if (bank <= 1U) wait_for_q_before_issue();
             else wait_for_vi_read(kRegI);
             break;
         case 10U:
@@ -1318,7 +1330,7 @@ VuStepStatus VectorUnit::step_micro() noexcept {
                     } else if (sub == 15U) {
                         wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
                     } else if (sub == 25U) {
-                        wait_for_p();
+                        wait_for_p_before_issue();
                     } else if (sub == 27U) {
                         wait_for_vi_read(is);
                     } else if (sub == 28U || sub == 29U) {

@@ -1262,8 +1262,8 @@ void test_vu_vf_interlocks_and_dual_issue_bypass() {
     check(vu1.load_micro_program(addq_program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
           vu1.q() == 0x40400000U && vu1.vf(3U).lane[0] == 0x41100000U &&
-          vu1.micro_cycles() >= 8U,
-          "VU1 upper ADDq stalls for Q retirement and consumes the completed quotient");
+          vu1.micro_cycles() == 8U,
+          "VU1 upper ADDq stalls exactly until Q's eight-cycle retirement boundary");
 
     // Lower-table upper operations read only the selected VF scalar lane.
     vu1.reset();

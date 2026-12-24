@@ -95,6 +95,8 @@ private:
     void flush_pipelines() noexcept;
     void wait_for_q() noexcept;
     void wait_for_p() noexcept;
+    void wait_for_q_before_issue() noexcept;
+    void wait_for_p_before_issue() noexcept;
     void schedule_q_result(std::uint32_t value, std::uint32_t status, std::uint32_t latency) noexcept;
     void schedule_p_result(std::uint32_t value, std::uint32_t latency) noexcept;
     void wait_for_vf_read(std::uint32_t reg, std::uint32_t lane_mask = 0x0FU) noexcept;
