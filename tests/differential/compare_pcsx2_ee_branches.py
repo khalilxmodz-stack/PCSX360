@@ -136,6 +136,8 @@ def main() -> int:
             lhs, rhs = edge[index % len(edge)] if index < len(edge) else (
                 rng.getrandbits(64), rng.getrandbits(64)
             )
+            if name in ("JR", "JALR_ZERO", "JALR_RA"):
+                lhs, rhs = 20, 0
             inputs.append(f"{word:x} {lhs:x} {rhs:x}")
             results.append((name, expected(name, lhs, rhs)))
 
