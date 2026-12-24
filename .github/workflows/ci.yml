@@ -30,6 +30,7 @@ jobs:
           path: third_party/pcsx2
           sparse-checkout: |
             pcsx2/R5900OpcodeTables.cpp
+            pcsx2/R5900OpcodeImpl.cpp
             pcsx2/MMI.cpp
           sparse-checkout-cone-mode: false
 
