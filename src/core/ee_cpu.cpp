@@ -557,7 +557,8 @@ EeStepStatus EeCpu::execute_cop2(std::uint32_t instruction,
         return EeStepStatus::Executed;
     case 8U: { // BC2F/T/FL/TL: branch on VU status condition.
         const std::uint32_t kind = rt & 3U;
-        const bool condition = (vu0_.control(16U) & 1U) != 0U;
+        // PCSX2's CP2COND is VPU_STAT bit 8, not the arithmetic StatusFlag low bit.
+        const bool condition = (vu0_.control(29U) & (1U << 8U)) != 0U;
         const bool take = ((kind & 1U) != 0U) == condition;
         if (take)
             schedule_branch(pc_ + static_cast<std::uint32_t>(kSImm(instruction) * 4));
