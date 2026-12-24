@@ -179,10 +179,8 @@ void test_mmi_packed_word_operations() {
           "PADDW wraps word lane 3 at 32 bits");
 
     cpu.reset(0U);
-    cpu.set_reg128(1U, {static_cast<std::uint64_t>(static_cast<std::uint32_t>(-9)) |
-                        (static_cast<std::uint64_t>(4U) << 32U), 0U});
-    cpu.set_reg128(2U, {static_cast<std::uint64_t>(static_cast<std::uint32_t>(-3)) |
-                        (static_cast<std::uint64_t>(7U) << 32U), 0U});
+    cpu.set_reg128(1U, {9ULL | (9ULL << 32U), 0U});
+    cpu.set_reg128(2U, {3ULL | (7ULL << 32U), 0U});
     (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, 2U, 0x08U)); // PCGTW
     (void)cpu.step(memory);
     check(static_cast<std::uint32_t>(cpu.reg128(3U).lo) == 0xFFFFFFFFU,
