@@ -605,12 +605,6 @@ void store_le32(std::array<std::uint8_t, N>& image, std::size_t offset,
 }
 
 
-void write_le64(std::array<std::uint8_t, 16>& bytes, std::size_t offset,
-                std::uint64_t value) {
-    for (unsigned int lane = 0; lane < 8U; ++lane)
-        bytes[offset + lane] = static_cast<std::uint8_t>(value >> (lane * 8U));
-}
-
 void test_bios_reset_stub_runs_through_branch_and_jump() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x900> bios{};
@@ -647,6 +641,7 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
     cpu.set_reg128(1U, input);
     cpu.set_reg(6U, 0x1000U);
     cpu.set_reg(7U, 0x2000U);
+    cpu.set_reg(3U, 0x12345U);
 
     const std::uint64_t source_low = 0x3F80000040000000ULL;
     const std::uint64_t source_high = 0x4040000040800000ULL;
@@ -661,9 +656,12 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
     // LQC2 VF5,0(r6); SQC2 VF5,0(r7).
     (void)memory.write32(12U, encode_i(0x36U, 6U, 5U, 0U));
     (void)memory.write32(16U, encode_i(0x3EU, 7U, 5U, 0U));
+    // CTC2 r3,R; CFC2 r4,R.
+    (void)memory.write32(20U, (0x12U << 26U) | (6U << 21U) | (3U << 16U) | (20U << 11U));
+    (void)memory.write32(24U, (0x12U << 26U) | (2U << 21U) | (4U << 16U) | (20U << 11U));
 
-    const auto result = cpu.run(memory, 5U);
-    check(result.status == pcsx360::EeStepStatus::Executed && result.instructions == 5U,
+    const auto result = cpu.run(memory, 7U);
+    check(result.status == pcsx360::EeStepStatus::Executed && result.instructions == 7U,
           "EE executes COP2 transfers, VU0 macro arithmetic and LQC2/SQC2");
     check(cpu.reg128(2U) == input,
           "QMTC2 and QMFC2 preserve all 128 bits across EE/VU register transfer");
@@ -677,6 +675,8 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
     check(memory.read128(0x2000U, stored_low, stored_high) &&
           stored_low == source_low && stored_high == source_high,
           "SQC2 stores the VU register's complete 128-bit value to EE memory");
+    check(cpu.reg(4U) == 0x12345U,
+          "CTC2/CFC2 round-trip the VU0 R control register");
 }
 
 void test_vu_macro_and_micro_execution() {
@@ -719,6 +719,34 @@ void test_vu_macro_and_micro_execution() {
     std::uint32_t vu1_word = 0U;
     check(vu1.read_data32(0x1000U, vu1_word) && vu1_word == 0x12345678U,
           "VU1 reads from its extended data-memory range");
+
+    vu1.set_vi(1U, 0U);
+    check(vu1.load_micro_program(micro), "VU1 accepts the same shared microcode format");
+    const auto vu1_first = vu1.step_micro();
+    const auto vu1_second = vu1.step_micro();
+    check(vu1_first == pcsx360::VuStepStatus::Executed &&
+          vu1_second == pcsx360::VuStepStatus::Ended && vu1.vi(1U) == 7U,
+          "VU1 executes the shared micro-interpreter against its larger program space");
+}
+
+
+void test_guest_runner_continues_through_bios_exception_vector() {
+    pcsx360::Ps2Memory memory;
+    std::array<std::uint8_t, 0x500> bios{};
+    store_le32(bios, 0x000U, encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status));
+    store_le32(bios, 0x004U, 0x42000000U); // Reserved COP0 function.
+    store_le32(bios, 0x380U, encode_i(0x09U, 0U, 2U, 9U));
+    store_le32(bios, 0x384U, 0U);
+    check(memory.load_bios(bios), "exception-continuation BIOS image loads");
+    pcsx360::EeCpu cpu;
+    cpu.reset_for_bios_boot();
+    cpu.set_reg(1U, 0x70400000U);
+    const auto result = cpu.run_guest(memory, 4U);
+    check(result.instructions == 4U && result.exceptions == 1U &&
+          result.status == pcsx360::EeStepStatus::Executed,
+          "BIOS guest runner catches an exception and continues at the vector");
+    check(cpu.reg(2U) == 9U && cpu.pc() == 0xBFC00388U,
+          "BIOS exception handler executes after Reserved Instruction entry");
 }
 
 void test_bios_rom_mapping_and_boot() {
@@ -1315,6 +1343,7 @@ int main() {
     test_branch_likely_annuls_delay_slot();
     test_ee_tlb_translation_and_fault_classes();
     test_bios_reset_stub_runs_through_branch_and_jump();
+    test_guest_runner_continues_through_bios_exception_vector();
     test_vu_macro_and_micro_execution();
     test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
     test_bios_rom_mapping_and_boot();

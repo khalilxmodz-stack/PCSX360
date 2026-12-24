@@ -4,12 +4,28 @@
 
 #include <cstdint>
 
+namespace {
+
+const char* step_status_name(pcsx360::EeStepStatus status) {
+    switch (status) {
+    case pcsx360::EeStepStatus::Executed: return "budget reached";
+    case pcsx360::EeStepStatus::Halted: return "halted";
+    case pcsx360::EeStepStatus::ExceptionRaised: return "stopped at repeated exception vector";
+    case pcsx360::EeStepStatus::UnsupportedInstruction: return "unsupported instruction";
+    case pcsx360::EeStepStatus::MemoryFault: return "memory fault";
+    }
+    return "unknown";
+}
+
+} // namespace
+
 int main() {
     xsdk_log_write("================================");
     xsdk_log_write("PCSX360 Xbox 360 BIOS bootstrap");
     xsdk_log_write("Version: 0.2.0-dev");
     xsdk_log_write("Output: native Xbox 360 XEX");
     xsdk_log_write("EE core: R5900 interpreter");
+    xsdk_log_write("VU: VU0 macro + VU0/VU1 micro bring-up");
     xsdk_log_write("BIOS physical ROM: 0x1FC00000");
     xsdk_log_write("BIOS reset vector: 0xBFC00000");
 
@@ -33,16 +49,23 @@ int main() {
                    static_cast<unsigned int>(cpu.cp0(pcsx360::EeCpu::kCp0Status)));
     xsdk_log_write("EE TLB translation: %s", cpu.tlb_translation_enabled() ? "ON" : "OFF");
 
-    // The current interpreter is a bring-up core: execute one real BIOS instruction
-    // to verify ROM mapping and the reset-vector fetch without claiming full boot.
-    const pcsx360::EeRunResult result = cpu.run(memory, 1U);
-    const bool fetched = result.status == pcsx360::EeStepStatus::Executed &&
-                         result.instructions == 1U;
-    xsdk_log_write("BIOS first instruction fetch: %s", fetched ? "PASS" : "FAIL");
-    xsdk_log_write("EE PC after first instruction: 0x%08X",
-                   static_cast<unsigned int>(cpu.pc()));
-    xsdk_log_write("Exception count: %u", static_cast<unsigned int>(cpu.exception_count()));
-    xsdk_log_write("Next milestone: continue BIOS execution and complete EE device/timing support");
+    // Execute a bounded BIOS slice. Exceptions redirect to their BIOS vectors and are
+    // serviced by the same interpreter; a repeated fault at one vector is reported as a
+    // lock-up instead of spinning forever when an unimplemented device is accessed.
+    constexpr std::size_t kBiosInstructionBudget = 2U * 1000U * 1000U;
+    const pcsx360::EeRunResult result = cpu.run_guest(memory, kBiosInstructionBudget);
+    xsdk_log_write("BIOS execution: %s", step_status_name(result.status));
+    xsdk_log_write("EE instructions: %u", static_cast<unsigned int>(result.instructions));
+    xsdk_log_write("EE exceptions: %u", static_cast<unsigned int>(result.exceptions));
+    xsdk_log_write("EE PC: 0x%08X", static_cast<unsigned int>(cpu.pc()));
+    xsdk_log_write("Last instruction: 0x%08X @ 0x%08X",
+                   static_cast<unsigned int>(cpu.last_instruction()),
+                   static_cast<unsigned int>(cpu.last_instruction_pc()));
+    xsdk_log_write("CP0 Cause: 0x%08X EPC: 0x%08X BadVAddr: 0x%08X",
+                   static_cast<unsigned int>(cpu.cp0(pcsx360::EeCpu::kCp0Cause)),
+                   static_cast<unsigned int>(cpu.cp0(pcsx360::EeCpu::kCp0Epc)),
+                   static_cast<unsigned int>(cpu.cp0(pcsx360::EeCpu::kCp0BadVAddr)));
+    xsdk_log_write("VU0/VU1 micro engines initialized; VIF/DMA/GS/CDVD devices remain incomplete");
 
-    return fetched ? 0 : 1;
+    return result.instructions != 0U ? 0 : 1;
 }

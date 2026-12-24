@@ -2,7 +2,7 @@
 
 **PCSX360** is an experimental PlayStation 2 emulator port targeting the original Xbox 360. The intended console deliverable is a native **`.xex`** title.
 
-> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes, optional 48-entry TLB virtual-address translation, expanded COP0 exception paths, and a growing COP1 FPU implementation. Seven source-derived differential suites check scalar integer, branch, MMI, accumulator and memory behavior against pinned PCSX2 source tables/semantics. The Xbox 360 XEX now loads a user-supplied BIOS ROM and fetches the first instruction at the real reset vector. It remains a bring-up title, not a complete BIOS boot or playable PS2 emulator.
+> **Development status:** EE-core bring-up (0.2.0-dev). The host-tested EE core has 128-bit GPR state, a broad scalar R5900 implementation, all table-declared MMI0–MMI3 sub-opcodes, optional 48-entry TLB virtual-address translation, expanded COP0 exception paths, and a growing COP1 FPU implementation. Seven source-derived differential suites check scalar integer, branch, MMI, accumulator and memory behavior against pinned PCSX2 source tables/semantics. The Xbox 360 title loads a user-supplied BIOS and runs a bounded EE interpreter slice from the real reset vector, continuing through exception vectors. The EE is still a bring-up core: hardware devices and complete BIOS/game startup are not yet supported.
 
 ## Target and toolchain
 
@@ -45,6 +45,8 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 - All currently table-declared MMI0–MMI3 instruction slots, including packed arithmetic, saturation, comparisons, shuffles, HI/LO accumulator operations and QFSRV.
 - COP0 register transfers, EE-visible Status/Config masks, Count/Compare timer interrupt, 48-entry TLB operations, guest-boot TLB activation, refill/invalid/modified exceptions, ERET and interrupt entry.
 - COP1 single-precision arithmetic, accumulator/multiply-add operations, FCR31 rounding modes and initial exception flags.
+- VU0/VU1 register and memory foundations, VU0 COP2 register transfers and macro VADD-family arithmetic, plus a shared dual-issue microprogram bring-up interpreter with separate 4 KiB VU0 and 16 KiB VU1 memories.
+- EE integration for QMFC2/QMTC2, CFC2/CTC2, LQC2/SQC2, and bounded BIOS execution that services exception vectors rather than stopping after the first instruction.
 - Exception entry with EPC, Cause.ExcCode, Cause.BD and BadVAddr handling.
 - A 32 MiB little-endian PS2 main-memory model plus a read-only BIOS ROM window at physical `0x1FC00000` (up to 4 MiB), including aligned 8/16/32/64/128-bit reads and low-29-bit physical aliases.
 - BIOS file loading from the Xbox 360 HDD/USB path, reset at `0xBFC00000`, enabled TLB translation, and KSEG0/KSEG1 direct aliases.
@@ -52,7 +54,7 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 - Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, branch/REGIMM forms, 21 memory instructions (1,008 vectors), all MMI table groups, randomized QFSRV shifts, seeded HI/LO accumulators, and dedicated COP0/COP1 suites.
 - PCSX2 and x360-sdk source revisions pinned as submodules.
 
-Host tests now cover all 48 TLB entries, ASID switching, seven legal PageMask sizes, TLBWI/TLBWR/TLBR/TLBP, Random/Wired, Count/Compare wrap and interrupt handling, ERET, BIOS reset-vector fetch and BEV exception-vector fetch. The Xbox title validates BIOS loading and executes only its first instruction; complete BIOS execution is not yet implemented. Remaining work includes more exact EE timer/event timing, remaining COP1 corner cases, COP2/VU0/VU1, IOP, DMA, GS, SPU2, CDVD, save states and the platform integration needed to boot games.
+Host tests now cover all 48 TLB entries, ASID switching, seven legal PageMask sizes, TLBWI/TLBWR/TLBR/TLBP, Random/Wired, Count/Compare wrap and interrupt handling, ERET, BIOS reset-vector fetch and BEV exception-vector fetch. The Xbox title now executes up to two million EE instructions from the BIOS reset vector and continues through exception vectors, but it stops on a repeated exception at one vector or when the budget is exhausted. This is not yet a successful BIOS boot: MMIO, IOP, VIF, DMA, GIF/GS, CDVD, SPU2 and full VU timing are still incomplete. VU support currently covers a tested subset of macro operations and micro integer/branch/memory primitives; full VU instruction coverage and cycle/interlock compatibility remain future work.
 
 ## Roadmap
 

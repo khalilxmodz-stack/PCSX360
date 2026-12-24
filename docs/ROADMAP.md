@@ -29,12 +29,14 @@
 - [x] Add source-derived COP0 TLB register/probe and COP1 single-precision differential suites.
 - [x] Add host tests for all 48 TLB entries, ASID switching, seven legal PageMask sizes, TLBWI/TLBWR/TLBR/TLBP, Random/Wired, Count/Compare wrap, interrupt entry and ERET.
 - [ ] Expand exact EE timer/event timing, FPU NaNs/denormals and remaining COP1 exception combinations.
+- [x] Execute a bounded BIOS instruction slice with exception-vector continuation and repeated-vector lock-up detection.
+- [x] Connect initial COP2 transfers, VU0 macro operations and LQC2/SQC2 to the EE core.
 - [ ] Verify the full core and XEX on the Xbox 360 PowerPC toolchain and hardware.
 
 ## 0.3 — VU and IOP
 
-- [ ] VU0 micro-mode and macro-mode.
-- [ ] VU1 microprogram execution.
+- [x] Establish VU0/VU1 register files, memory sizes, initial VU0 COP2 macro arithmetic and shared micro interpreter with E-bit, branch delay, VI arithmetic and LQ/SQ primitives.
+- [ ] Complete the VU upper/lower opcode tables, flags, interlocks and pipeline timing for VU0/VU1.
 - [ ] IOP R3000A interpreter.
 - [ ] DMA channels, GIF/VIF and SIF transfers.
 

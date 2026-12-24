@@ -52,7 +52,7 @@ The Python oracles are independently expressed from the pinned PCSX2 source and 
 - User BIOS images (up to 4 MiB) are loaded through `Ps2Memory::load_bios()` or `load_bios_file()` and mapped read-only at physical `0x1FC00000`.
 - The physical ROM is visible through KSEG0 (`0x9FC00000`) and KSEG1 (`0xBFC00000`) aliases. ROM writes are rejected.
 - `reset_for_bios_boot()` starts at `0xBFC00000`, enables translated guest addressing, and initializes the PCSX2-referenced EE reset state: Status `0x70400004`, Config `0x440`, PRid `0x2E20`, Random `47`, Wired `0`.
-- Host tests fetch a BIOS reset-vector instruction, a general-exception handler instruction and a TLB-refill handler instruction from the mapped ROM. The Xbox title loads the file and executes the first BIOS instruction only; full BIOS boot is not claimed.
+- Host tests fetch a BIOS reset-vector instruction, a general-exception handler instruction and a TLB-refill handler instruction from the mapped ROM. The Xbox title calls `run_guest()` with a two-million-instruction budget. It continues after exceptions so the guest can execute BEV handlers, and stops if the same exception vector faults recursively. This makes the reset stub and early BIOS code executable, but no full boot is claimed.
 
 ## COP0 and exceptions
 
@@ -69,10 +69,22 @@ Implemented basics:
 - Address-load/store exceptions on unaligned or out-of-range memory access.
 
 Still missing:
-- The Xbox title loads a BIOS file and validates one reset-vector instruction fetch. Continuing through the full BIOS still requires more EE opcodes, event scheduling and device behavior.
+- The Xbox title executes a bounded two-million-instruction BIOS slice and continues through exception vectors. Full BIOS startup still needs additional EE opcodes, event scheduling and PS2 MMIO/device implementations.
 - The core tests all 48 TLB slots, ASID switching, seven supported PageMask encodings, TLBWI/TLBWR/TLBR/TLBP and Wired-preserved replacement range. More direct PCSX2 differential coverage is still needed.
 - Random advances per interpreted instruction and Count advances once per instruction in this bring-up model; exact EE timer/divider timing is not yet modeled.
 - Full CP0 register side effects, interrupt source timing and the EE event scheduler.
+
+## VU0 and VU1
+
+The first VU layer is portable and separate from the EE interpreter:
+
+- VU0 data/program memory are 4 KiB each; VU1 data/program memory are 16 KiB each.
+- Each unit has 32 four-lane VF registers, 32 VI registers, ACC, Q/P, control/status storage, and independent micro PC/cycle state.
+- VU0 macro-mode currently supports the tested VADD/VSUB/MUL/MADD/MSUB/MAX/MINI and broadcast forms plus the initial VI arithmetic forms.
+- EE COP2 supports QMFC2/QMTC2, CFC2/CTC2, VU0 macro dispatch, and aligned LQC2/SQC2.
+- The shared micro interpreter has a tested dual-word issue loop, E-bit stop delay, a branch-delay mechanism, vector LQ/SQ and initial VI arithmetic/branch instructions. VU0 and VU1 use their distinct memory masks.
+
+Still missing: most upper/lower micro opcodes, Q/P pipeline latencies, precise MAC/STATUS/CLIP flags, VF/VI interlocks, VIF integration, VU1 XGKICK/GIF, and PCSX2-equivalent cycle accuracy. Treat this as an execution foundation, not full VU compatibility.
 
 ## COP1
 
@@ -91,6 +103,6 @@ Still missing:
 
 ## Tests
 
-Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, BIOS ROM reads/writes and reset fetch, TLB mappings and fault classes, all 48 TLB slots, ASID switching, PageMask sizes, Random/Wired and all TLB commands, Count/Compare wrap and interrupt entry, ERET from ERL/EXL, REGIMM traps, MMI table coverage, and COP1 accumulator/rounding/exception behavior. Seven source-derived differential suites plus the core test run under CTest in host CI.
+Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, BIOS ROM reads/writes, BIOS reset-stub branches, continued execution through exception vectors, TLB mappings and fault classes, all 48 TLB slots, ASID switching, PageMask sizes, Random/Wired and all TLB commands, Count/Compare wrap and interrupt entry, ERET from ERL/EXL, REGIMM traps, MMI table coverage, COP1 accumulator/rounding/exception behavior, EE-to-VU register transfers, VU0 macro arithmetic, LQC2/SQC2, and the initial VU0/VU1 micro interpreter. Seven source-derived differential suites plus the core test run under CTest in host CI.
 
 The tests are not a complete ISA conformance suite. The next correctness step is to enable translated addressing for the normal guest path, extend TLB/CP0/FPU differential coverage, and add device-memory translation support.
