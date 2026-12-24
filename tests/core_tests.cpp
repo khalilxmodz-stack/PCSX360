@@ -745,7 +745,7 @@ void test_cop0_count_compare_timer_interrupt() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
     cpu.reset(0U);
-    cpu.set_reg(1U, 0x00018001U); // IE, EIE and interrupt mask IP7.
+    cpu.set_reg(1U, 0x10018001U); // CU0, IE, EIE and interrupt mask IP7.
     cpu.set_reg(2U, 3U);
     (void)memory.write32(0U, encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status));
     (void)memory.write32(4U, encode_cop0(4U, 2U, 11U)); // MTC0 Compare
