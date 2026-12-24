@@ -1174,18 +1174,66 @@ VuStepStatus VectorUnit::step_micro() noexcept {
     const std::uint32_t upper_mask = (upper >> 21U) & 15U;
 
     // Read-after-write interlocks are resolved before issuing either half.
-    if (upper_op < 48U && upper_mask != 0U) {
+    if (upper_mask != 0U && upper_op < 48U) {
         wait_for_vf_read(upper_fs, upper_mask);
-        wait_for_vf_read(upper_ft, upper_mask);
+        if (upper_op <= 27U) {
+            wait_for_vf_read(upper_ft, 1U << (upper_op & 3U));
+        } else if (upper_op == 28U || upper_op == 32U || upper_op == 33U ||
+                   upper_op == 36U || upper_op == 37U) {
+            wait_for_q();
+        } else if (upper_op < 40U) {
+            wait_for_vi_read(kRegI);
+        } else {
+            wait_for_vf_read(upper_ft, upper_mask);
+        }
     } else if (upper_op >= 60U) {
         const std::uint32_t sub = (upper >> 6U) & 31U;
         const std::uint32_t bank = upper_op - 60U;
-        if (sub == 4U || sub == 5U || (sub == 7U && bank == 1U)) {
+        switch (sub) {
+        case 0U: case 1U: case 2U: case 3U: case 6U:
             wait_for_vf_read(upper_fs, upper_mask);
-        } else if (sub == 7U && bank == 3U) {
-            wait_for_vf_read(upper_fs, 0x07U);
-            wait_for_vf_read(upper_ft, 0x08U);
-            wait_for_vi_read(kRegClip);
+            wait_for_vf_read(upper_ft, 1U << bank);
+            break;
+        case 4U: case 5U:
+            wait_for_vf_read(upper_fs, upper_mask);
+            break;
+        case 7U:
+            if (bank == 0U) {
+                wait_for_vf_read(upper_fs, upper_mask);
+                wait_for_q();
+            } else if (bank == 1U) {
+                wait_for_vf_read(upper_fs, upper_mask);
+            } else if (bank == 2U) {
+                wait_for_vf_read(upper_fs, upper_mask);
+                wait_for_vi_read(kRegI);
+            } else {
+                wait_for_vf_read(upper_fs, 0x07U);
+                wait_for_vf_read(upper_ft, 0x08U);
+                wait_for_vi_read(kRegClip);
+            }
+            break;
+        case 8U: case 9U:
+            wait_for_vf_read(upper_fs, upper_mask);
+            if (bank <= 1U) wait_for_q();
+            else wait_for_vi_read(kRegI);
+            break;
+        case 10U:
+            if (bank <= 2U) {
+                wait_for_vf_read(upper_fs, upper_mask);
+                wait_for_vf_read(upper_ft, upper_mask);
+            }
+            break;
+        case 11U:
+            if (bank <= 1U) {
+                wait_for_vf_read(upper_fs, upper_mask);
+                wait_for_vf_read(upper_ft, upper_mask);
+            } else if (bank == 2U) {
+                wait_for_vf_read(upper_fs, 0x07U);
+                wait_for_vf_read(upper_ft, 0x07U);
+            }
+            break;
+        default:
+            break;
         }
     }
 
@@ -1194,18 +1242,30 @@ VuStepStatus VectorUnit::step_micro() noexcept {
         const std::uint32_t fs = (instruction >> 11U) & 31U;
         const std::uint32_t ft = (instruction >> 16U) & 31U;
         const std::uint32_t sub = (instruction >> 6U) & 31U;
+        const std::uint32_t function = instruction & 0x3FU;
         if (op == 1U) return fs == reg; // SQ
-        if (op < 60U) return false;
-        if ((sub == 12U) || (op == 61U && sub == 13U))
-            return fs == reg;
-        if (sub == 14U) {
-            if (op == 60U || op == 62U) return fs == reg || ft == reg;
-            if (op == 61U) return ft == reg;
+        if (op != 60U) return false;
+        switch (function) {
+        case 60U:
+            if (sub == 12U || sub == 15U || (sub >= 28U && sub <= 31U))
+                return fs == reg;
+            if (sub == 14U) return fs == reg || ft == reg;
+            return false;
+        case 61U:
+            if (sub == 12U || sub == 13U || (sub >= 28U && sub <= 31U))
+                return fs == reg;
+            if (sub == 14U) return ft == reg;
+            return false;
+        case 62U:
+            if (sub == 14U) return fs == reg || ft == reg;
+            if (sub == 16U || (sub >= 28U && sub <= 31U))
+                return fs == reg;
+            return false;
+        case 63U:
+            return sub == 13U || sub == 16U || sub == 28U ? fs == reg : false;
+        default:
+            return false;
         }
-        if (sub == 15U && op == 60U) return fs == reg; // MTIR
-        if (sub == 16U && (op == 62U || op == 63U)) return fs == reg; // RINIT/RXOR
-        if (sub >= 28U && sub <= 31U) return fs == reg; // EFU
-        return false;
     };
 
     if (!immediate_lower) {
@@ -1216,8 +1276,18 @@ VuStepStatus VectorUnit::step_micro() noexcept {
         const std::uint32_t is = fs & 15U;
         const std::uint32_t it = ft & 15U;
         switch (lower_op) {
+        case 0U:
+        case 4U:
+        case 8U:
+        case 9U:
+            wait_for_vi_read(is);
+            break;
         case 1U:
             wait_for_vf_read(fs);
+            wait_for_vi_read(it);
+            break;
+        case 5U:
+            wait_for_vi_read(is);
             wait_for_vi_read(it);
             break;
         case 16U: case 18U: case 19U: case 28U:
@@ -1230,43 +1300,83 @@ VuStepStatus VectorUnit::step_micro() noexcept {
             wait_for_vi_read(kRegMac);
             wait_for_vi_read(is);
             break;
-        case 60U: case 61U: case 62U: case 63U:
-            if (sub == 12U)
-                wait_for_vf_read(fs);
-            else if (sub == 13U) {
-                if (lower_op == 61U) wait_for_vf_read(fs);
-                if (lower_op == 61U || lower_op == 62U || lower_op == 63U)
-                    wait_for_vi_read(lower_op == 61U ? it : is);
-            } else if (sub == 14U) {
-                if (lower_op == 60U || lower_op == 62U) {
-                    wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
-                    wait_for_vf_read(ft, 1U << ((lower >> 23U) & 3U));
-                } else if (lower_op == 61U) {
-                    wait_for_vf_read(ft, 1U << ((lower >> 23U) & 3U));
-                }
-            } else if (sub == 15U && lower_op == 60U) {
-                wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
-            } else if (sub == 16U && (lower_op == 62U || lower_op == 63U)) {
-                wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
-            } else if (sub == 25U && lower_op == 60U) {
-                wait_for_p();
-            } else if (sub == 27U && lower_op == 60U) {
+        case 60U: {
+            const std::uint32_t function = lower & 0x3FU;
+            if (function == 48U || function == 49U || function == 52U || function == 53U) {
                 wait_for_vi_read(is);
-            } else if (sub >= 28U && sub <= 31U) {
-                wait_for_vf_read(fs);
+                wait_for_vi_read(it);
+            } else if (function == 50U) {
+                wait_for_vi_read(is);
+            } else {
+                switch (function) {
+                case 60U:
+                    if (sub == 12U) wait_for_vf_read(fs);
+                    else if (sub == 13U) wait_for_vi_read(is);
+                    else if (sub == 14U) {
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                        wait_for_vf_read(ft, 1U << ((lower >> 23U) & 3U));
+                    } else if (sub == 15U) {
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                    } else if (sub == 25U) {
+                        wait_for_p();
+                    } else if (sub == 27U) {
+                        wait_for_vi_read(is);
+                    } else if (sub == 28U || sub == 29U) {
+                        wait_for_vf_read(fs, 0x07U);
+                    } else if (sub == 30U || sub == 31U) {
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                    }
+                    break;
+                case 61U:
+                    if (sub == 12U || sub == 13U) wait_for_vf_read(fs);
+                    if (sub == 13U) wait_for_vi_read(it);
+                    else if (sub == 14U)
+                        wait_for_vf_read(ft, 1U << ((lower >> 23U) & 3U));
+                    else if (sub == 15U)
+                        wait_for_vi_read(is);
+                    else if (sub == 28U || sub == 29U)
+                        wait_for_vf_read(fs, 0x07U);
+                    else if (sub == 30U || sub == 31U)
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                    break;
+                case 62U:
+                    if (sub == 13U || sub == 15U) wait_for_vi_read(is);
+                    else if (sub == 14U) {
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                        wait_for_vf_read(ft, 1U << ((lower >> 23U) & 3U));
+                    } else if (sub == 16U) {
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                    } else if (sub == 28U || sub == 29U) {
+                        wait_for_vf_read(fs, 0x07U);
+                    } else if (sub == 30U || sub == 31U) {
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                    }
+                    break;
+                case 63U:
+                    if (sub == 13U) {
+                        wait_for_vf_read(fs);
+                        wait_for_vi_read(it);
+                    } else if (sub == 15U) {
+                        wait_for_vi_read(is);
+                        wait_for_vi_read(it);
+                    } else if (sub == 16U) {
+                        wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                    } else if (sub == 28U) {
+                        wait_for_vf_read(fs, 0x07U);
+                    }
+                    break;
+                default:
+                    break;
+                }
             }
             break;
+        }
         case 36U: case 37U:
             wait_for_vi_read(is);
             break;
         case 40U: case 41U: case 44U: case 45U: case 46U: case 47U:
             wait_for_vi_read(is);
             if (lower_op == 40U || lower_op == 41U) wait_for_vi_read(it);
-            break;
-        case 48U: case 49U: case 50U: case 52U: case 53U:
-            wait_for_vi_read(is);
-            if (lower_op == 48U || lower_op == 49U || lower_op == 52U || lower_op == 53U)
-                wait_for_vi_read(it);
             break;
         default:
             break;
@@ -1359,19 +1469,77 @@ VuStepStatus VectorUnit::step_micro() noexcept {
         const std::uint32_t ft = (lower >> 16U) & 31U;
         const std::uint32_t sub = (lower >> 6U) & 31U;
         const std::uint32_t mask = (lower >> 21U) & 15U;
-        if (lower_op == 21U) mark_vi_write(kRegStatus, 4U); // FSSET.
+        const std::uint32_t it = ft & 15U;
+        const std::uint32_t id = (lower >> 6U) & 15U;
+
+        if (lower_op == 16U || lower_op == 18U || lower_op == 19U)
+            mark_vi_write(1U, 1U);
         if (lower_op == 17U) mark_vi_write(kRegClip, 4U); // FCSET.
-        if (lower_op >= 60U) {
-            if ((lower_op == 60U && sub >= 28U) ||
-                (lower_op == 61U && sub >= 28U) ||
-                (lower_op == 62U && sub >= 28U) ||
-                (lower_op == 63U && sub == 28U))
-                mark_vi_write(kRegP, 1U);
-            if ((lower_op == 60U && (sub == 12U || sub == 16U || sub == 25U)) ||
-                (lower_op == 61U && (sub == 12U || sub == 15U || sub == 16U)))
-                mark_vf_write(ft, mask, 1U);
-        } else if (lower_op == 0U) {
+        if (lower_op == 21U) mark_vi_write(kRegStatus, 4U); // FSSET.
+        if (lower_op == 4U || lower_op == 8U || lower_op == 9U ||
+            lower_op == 20U || lower_op == 22U || lower_op == 23U ||
+            lower_op == 24U || lower_op == 26U || lower_op == 27U || lower_op == 28U ||
+            lower_op == 37U)
+            mark_vi_write(it, 1U);
+        if (lower_op == 33U)
+            mark_vi_write(it, 1U);
+        if (lower_op == 0U)
             mark_vf_write(ft, mask, 1U);
+
+        if (lower_op == 60U) {
+            const std::uint32_t function = lower & 0x3FU;
+            if (function == 48U || function == 49U || function == 52U || function == 53U)
+                mark_vi_write(id, 1U);
+            else if (function == 50U)
+                mark_vi_write(it, 1U);
+            else {
+                switch (function) {
+                case 60U:
+                    if (sub == 13U) {
+                        mark_vi_write((lower >> 11U) & 15U, 1U);
+                        mark_vf_write(ft, mask, 1U);
+                    } else if (sub == 15U) {
+                        mark_vi_write(it, 1U);
+                    } else if (sub == 16U) {
+                        mark_vf_write(ft, mask, 1U);
+                        mark_vi_write(kRegR, 1U);
+                    } else if (sub == 25U) {
+                        mark_vf_write(ft, mask, 1U);
+                    } else if (sub == 26U) {
+                        mark_vi_write(it, 1U);
+                    } else if (sub >= 28U) {
+                        mark_vi_write(kRegP, 1U);
+                    }
+                    break;
+                case 61U:
+                    if (sub == 12U || sub == 15U || sub == 16U)
+                        mark_vf_write(ft, mask, 1U);
+                    else if (sub == 13U || sub == 26U)
+                        mark_vi_write(it, 1U);
+                    else if (sub >= 28U)
+                        mark_vi_write(kRegP, 1U);
+                    break;
+                case 62U:
+                    if (sub == 13U) {
+                        mark_vi_write((lower >> 11U) & 15U, 1U);
+                        mark_vf_write(ft, mask, 1U);
+                    } else if (sub == 15U) {
+                        mark_vi_write(it, 1U);
+                    } else if (sub == 16U) {
+                        mark_vi_write(kRegR, 1U);
+                    } else if (sub >= 28U) {
+                        mark_vi_write(kRegP, 1U);
+                    }
+                    break;
+                case 63U:
+                    if (sub == 13U) mark_vi_write(it, 1U);
+                    else if (sub == 16U) mark_vi_write(kRegR, 1U);
+                    else if (sub == 28U) mark_vi_write(kRegP, 1U);
+                    break;
+                default:
+                    break;
+                }
+            }
         }
     }
 
