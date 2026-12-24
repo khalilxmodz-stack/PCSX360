@@ -652,7 +652,7 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
         } else {
             unsigned_div32(static_cast<std::uint32_t>(a.lo), static_cast<std::uint32_t>(b.lo), lo, hi);
         }
-        if (rd != 0U) write_reg64(rd, lo);
+        if (rd != 0U && (outer == 0x18U || outer == 0x19U)) write_reg64(rd, lo);
         return EeStepStatus::Executed;
     }
 
