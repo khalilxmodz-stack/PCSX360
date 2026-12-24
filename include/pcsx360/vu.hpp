@@ -94,6 +94,8 @@ private:
     std::uint32_t micro_pc_{};
     std::uint32_t branch_delay_{};
     std::uint32_t branch_target_{};
+    std::uint32_t delayed_branch_target_{};
+    bool delayed_branch_pending_{};
     std::uint32_t end_delay_{};
     std::uint64_t micro_cycles_{};
     bool micro_running_{};

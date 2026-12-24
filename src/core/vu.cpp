@@ -84,6 +84,8 @@ void VectorUnit::reset() noexcept {
     micro_pc_ = 0U;
     branch_delay_ = 0U;
     branch_target_ = 0U;
+    delayed_branch_target_ = 0U;
+    delayed_branch_pending_ = false;
     end_delay_ = 0U;
     micro_cycles_ = 0U;
     micro_running_ = false;
@@ -455,6 +457,17 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
     const auto indexed_address = [&](std::uint32_t index) {
         return (static_cast<std::uint32_t>(vi_[index & 15U]) * 16U) & data_mask();
     };
+    const auto schedule_branch = [&](std::uint32_t target) {
+        target &= program_mask() & ~7U;
+        if (branch_delay_ == 1U) {
+            // PCSX2 queues a branch encountered in another branch's delay slot.
+            delayed_branch_target_ = target;
+            delayed_branch_pending_ = true;
+        } else {
+            branch_target_ = target;
+            branch_delay_ = 2U;
+        }
+    };
 
     switch (op) {
     case 0U: { // LQ
@@ -629,22 +642,18 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
         }
     }
     case 32U: // B: TPC was advanced by eight bytes before lower-op decode.
-        branch_target_ = (micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8)) & program_mask();
-        branch_delay_ = 2U;
+        schedule_branch(micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8));
         return true;
     case 33U: // BAL
         vi_[it] = static_cast<std::uint16_t>((micro_pc_ + 8U) >> 3U);
-        branch_target_ = (micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8)) & program_mask();
-        branch_delay_ = 2U;
+        schedule_branch(micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8));
         return true;
     case 36U: // JR
-        branch_target_ = static_cast<std::uint32_t>(vi_[is]) * 8U;
-        branch_delay_ = 2U;
+        schedule_branch(static_cast<std::uint32_t>(vi_[is]) * 8U);
         return true;
     case 37U: // JALR
-        vi_[it] = static_cast<std::uint16_t>((micro_pc_ >> 3U) + 1U);
-        branch_target_ = static_cast<std::uint32_t>(vi_[is]) * 8U;
-        branch_delay_ = 2U;
+        vi_[it] = static_cast<std::uint16_t>((micro_pc_ + 8U) >> 3U);
+        schedule_branch(static_cast<std::uint32_t>(vi_[is]) * 8U);
         return true;
     case 40U: // IBEQ
     case 41U: // IBNE
@@ -662,10 +671,8 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             if (op == 45U) take = lhs > 0;
             if (op == 46U) take = lhs <= 0;
             if (op == 47U) take = lhs >= 0;
-            if (take) {
-                branch_target_ = (micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8)) & program_mask();
-                branch_delay_ = 2U;
-            }
+            if (take)
+                schedule_branch(micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8));
         }
         return true;
     default:
@@ -705,8 +712,14 @@ VuStepStatus VectorUnit::step_micro() noexcept {
     if (!upper_ok || !lower_ok)
         return VuStepStatus::UnsupportedOpcode;
 
-    if (branch_delay_ > 0U && --branch_delay_ == 0U)
+    if (branch_delay_ > 0U && --branch_delay_ == 0U) {
         micro_pc_ = branch_target_ & program_mask() & ~7U;
+        if (delayed_branch_pending_) {
+            branch_target_ = delayed_branch_target_;
+            branch_delay_ = 1U; // Execute the first target instruction as the queued branch delay slot.
+            delayed_branch_pending_ = false;
+        }
+    }
 
     if (end_delay_ > 0U && --end_delay_ == 0U) {
         micro_running_ = false;

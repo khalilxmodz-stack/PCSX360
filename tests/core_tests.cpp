@@ -795,6 +795,33 @@ void test_vu_micro_lowerop_integer_decode() {
           "VU dispatches IADD using the LowerOP subopcode table, not a primary opcode");
 }
 
+
+void test_vu_branch_inside_branch_delay_slot() {
+    pcsx360::VectorUnit vu(false);
+    std::array<std::uint8_t, 64> program{};
+    const std::uint32_t outer_branch = (32U << 25U) | 3U; // target PC=32
+    const std::uint32_t inner_branch = (32U << 25U) | 4U; // target PC=48, in outer delay slot
+    const std::uint32_t delay_instruction = (8U << 25U) | (1U << 16U) | 1U;
+    const std::uint32_t final_target = (8U << 25U) | (2U << 16U) | 2U;
+    store_le32(program, 0U, outer_branch);
+    store_le32(program, 4U, 0U);
+    store_le32(program, 8U, inner_branch);
+    store_le32(program, 12U, 0U);
+    store_le32(program, 32U, delay_instruction);
+    store_le32(program, 36U, 0U);
+    store_le32(program, 48U, final_target);
+    store_le32(program, 52U, 0x40000000U); // E bit at the queued branch target.
+    store_le32(program, 56U, 0U);
+    store_le32(program, 60U, 0U);
+    check(vu.load_micro_program(program), "nested VU branch microprogram loads");
+    for (unsigned int cycle = 0; cycle < 5U; ++cycle)
+        (void)vu.step_micro();
+    check(vu.vi(1U) == 1U && vu.vi(2U) == 2U,
+          "VU preserves the first branch delay slot and then takes the queued second branch");
+    check(!vu.micro_running(),
+          "VU E-bit retires after the delayed branch target executes");
+}
+
 void test_vu_micro_branch_delay_and_immediate_issue() {
     pcsx360::VectorUnit vu(false);
     std::array<std::uint8_t, 48> program{};
@@ -1524,6 +1551,7 @@ int main() {
     test_vu_micro_lowerop_integer_decode();
     test_vu_micro_transfer_and_indexed_data_ops();
     test_vu_micro_halfword_memory_and_decrement_addressing();
+    test_vu_branch_inside_branch_delay_slot();
     test_vu_micro_branch_delay_and_immediate_issue();
     test_ee_bc2_condition_uses_vpu_status_bit();
     test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
