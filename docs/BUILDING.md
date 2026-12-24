@@ -35,7 +35,7 @@ The result is `build-xbox360/pcsx360.xex`. The SDK link script and `xsdk_add_xex
 
 ## BIOS image and console testing
 
-The BIOS image is not shipped with PCSX360. Extract the user's own BIOS dump from its ZIP and place it beside `pcsx360.xex` in the launch folder (`game:\\bios.bin`). The OpenPak SDK resolves `game:` to the folder from which the title was launched, so the folder can be on internal storage or USB. The loader accepts BIOS images up to the 4 MiB physical ROM window and maps them read-only at physical `0x1FC00000`.
+The BIOS image is not shipped with PCSX360. Extract the user's own BIOS dump from its ZIP and place it beside `pcsx360.xex` in the launch folder (`game:\bios.bin`). The OpenPak SDK resolves `game:` to the folder from which the title was launched, so the folder can be on internal storage or USB. The loader accepts BIOS images up to the 4 MiB physical ROM window and maps them read-only at physical `0x1FC00000`.
 
 On startup, the EE reset state is initialized and execution begins at virtual `0xBFC00000`; KSEG0/KSEG1 are direct-mapped while TLB translation is enabled. The current Xbox title executes one BIOS instruction as a fetch smoke test. It does not yet complete the BIOS startup sequence or boot games.
 

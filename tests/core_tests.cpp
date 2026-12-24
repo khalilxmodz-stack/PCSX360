@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <string_view>
 
@@ -613,18 +614,26 @@ void test_bios_rom_mapping_and_boot() {
     check(memory.bios_loaded() && memory.bios_size() == bios.size(),
           "BIOS image size and loaded state are exposed");
 
+    // Exercise the same stdio-backed loader used by the Xbox title.
+    constexpr const char* file_path = "pcsx360-bios-loader-test.bin";
+    std::FILE* file = std::fopen(file_path, "wb");
+    bool file_written = false;
+    if (file != nullptr) {
+        const bool bytes_written = std::fwrite(bios.data(), 1U, bios.size(), file) == bios.size();
+        const bool file_closed = std::fclose(file) == 0;
+        file_written = bytes_written && file_closed;
+    }
+    pcsx360::Ps2Memory file_memory;
+    const bool file_loaded = file_written && file_memory.load_bios_file(file_path) &&
+                             file_memory.bios_size() == bios.size();
+    check(file_loaded, "BIOS file loader reads a user-supplied ROM image");
+    (void)std::remove(file_path);
+
     std::uint32_t physical = 0, cached = 0, uncached = 0;
     const bool physical_read = memory.read32(pcsx360::Ps2Memory::kBiosPhysicalBase, physical);
     const bool cached_read = memory.read32(0x9FC00000U, cached);
     const bool uncached_read = memory.read32(0xBFC00000U, uncached);
     const std::uint32_t first_instruction = encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status);
-    if (!physical_read || !cached_read || !uncached_read ||
-        physical != first_instruction || cached != first_instruction || uncached != first_instruction) {
-        std::cerr << "BIOS_ALIAS_DEBUG reads=" << physical_read << cached_read << uncached_read
-                  << " physical=0x" << std::hex << physical
-                  << " kseg0=0x" << cached << " kseg1=0x" << uncached
-                  << " expected=0x" << first_instruction << std::dec << '\n';
-    }
     check(physical_read && cached_read && uncached_read &&
           physical == cached && cached == uncached && physical == first_instruction,
           "BIOS ROM is visible at physical, KSEG0 and KSEG1 aliases");
@@ -644,31 +653,11 @@ void test_bios_rom_mapping_and_boot() {
     check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
           (cpu.cp0(pcsx360::EeCpu::kCp0Status) & (1U << 2U)) == 0U,
           "EE fetches the reset instruction and clears ERL through MTC0 Status");
-    const auto bios_exception = cpu.step(memory);
-    if (bios_exception != pcsx360::EeStepStatus::ExceptionRaised ||
-        cpu.last_exception() != pcsx360::EeExceptionCode::ReservedInstruction ||
-        cpu.pc() != 0xBFC00380U) {
-        std::cerr << "BIOS_EXCEPTION_DEBUG step=" << static_cast<unsigned>(bios_exception)
-                  << " exception=" << static_cast<unsigned>(cpu.last_exception())
-                  << " pc=0x" << std::hex << cpu.pc()
-                  << " status=0x" << cpu.cp0(12U)
-                  << " cause=0x" << cpu.cp0(13U)
-                  << " epc=0x" << cpu.cp0(14U) << std::dec << '\\n';
-    }
-    check(bios_exception == pcsx360::EeStepStatus::ExceptionRaised &&
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
           cpu.last_exception() == pcsx360::EeExceptionCode::ReservedInstruction &&
           cpu.pc() == 0xBFC00380U,
           "BEV general exception redirects execution into the BIOS vector");
-    const auto bios_handler_step = cpu.step(memory);
-    if (bios_handler_step != pcsx360::EeStepStatus::Executed || cpu.reg(2U) != 9U) {
-        std::cerr << "BIOS_HANDLER_DEBUG step=" << static_cast<unsigned>(bios_handler_step)
-                  << " pc=0x" << std::hex << cpu.pc()
-                  << " status=0x" << cpu.cp0(12U)
-                  << " cause=0x" << cpu.cp0(13U)
-                  << " epc=0x" << cpu.cp0(14U)
-                  << " r2=0x" << cpu.reg(2U) << std::dec << '\\n';
-    }
-    check(bios_handler_step == pcsx360::EeStepStatus::Executed && cpu.reg(2U) == 9U,
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(2U) == 9U,
           "EE fetches and executes an exception-vector instruction from BIOS ROM");
 
     // A TLB miss from the BIOS uses the bootstrap refill vector at BFC00200.
@@ -821,23 +810,6 @@ void test_tlb_asid_switching_and_page_mask_sizes() {
             emit(encode_cop0(4U, 4U, 3U)) &&
             emit(0x42000002U);
         const bool loaded = installed && emit(encode_i(0x23U, 6U, 7U, 0U));
-        if (!loaded || cpu.reg(7U) != marker) {
-            std::cerr << "PAGEMASK_DEBUG mask=0x" << std::hex << page_mask
-                      << " size=0x" << page_size
-                      << " va=0x" << virtual_address
-                      << " pa=0x" << physical_address
-                      << " marker=0x" << marker
-                      << " r7=0x" << cpu.reg(7U)
-                      << " pc=0x" << cpu.pc()
-                      << " status=0x" << cpu.cp0(12U)
-                      << " cause=0x" << cpu.cp0(13U)
-                      << " badv=0x" << cpu.cp0(8U)
-                      << " index=0x" << cpu.cp0(0U)
-                      << " pagemask=0x" << cpu.cp0(5U)
-                      << " entryhi=0x" << cpu.cp0(10U)
-                      << " lo0=0x" << cpu.cp0(2U)
-                      << " lo1=0x" << cpu.cp0(3U) << std::dec << '\\n';
-        }
         const std::uint64_t sign_extended_marker = 0xFFFFFFFF00000000ULL | marker;
         check(loaded && cpu.reg(7U) == sign_extended_marker,
               "legal PageMask selects the correct even/odd page and aligned PFN");
