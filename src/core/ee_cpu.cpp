@@ -941,7 +941,7 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
             }
             break;
         case 14: // PCPYLD
-            result = {a.lo, b.lo};
+            result = {b.lo, a.lo};
             break;
         case 16: // PMADDH
             update_halfword_accumulator(false);
@@ -1437,12 +1437,14 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
             const std::uint64_t bits=static_cast<std::uint64_t>(product);
             lo_.lo=sign_extend32(static_cast<std::uint32_t>(bits));
             hi_.lo=sign_extend32(static_cast<std::uint32_t>(bits>>32U));
+            write_reg64(rd, lo_.lo);
             return EeStepStatus::Executed;
         }
         case 0x19: { // MULTU (EE sign-extends the 32-bit halves into its 64-bit lanes)
             const std::uint64_t product=static_cast<std::uint64_t>(static_cast<std::uint32_t>(lhs))*static_cast<std::uint64_t>(static_cast<std::uint32_t>(rhs));
             lo_.lo=sign_extend32(static_cast<std::uint32_t>(product));
             hi_.lo=sign_extend32(static_cast<std::uint32_t>(product>>32U));
+            write_reg64(rd, lo_.lo);
             return EeStepStatus::Executed;
         }
         case 0x1A: { // DIV
