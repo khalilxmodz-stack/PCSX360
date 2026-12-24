@@ -82,7 +82,6 @@ private:
     void update_status_from_mac() noexcept;
     void update_control_pc() noexcept;
     [[nodiscard]] std::uint32_t update_mac_lane(std::uint32_t lane, float value) noexcept;
-    void clear_mac_lane(std::uint32_t lane) noexcept;
     [[nodiscard]] std::uint32_t data_mask() const noexcept;
     [[nodiscard]] std::uint32_t program_mask() const noexcept;
 
