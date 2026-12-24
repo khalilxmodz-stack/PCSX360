@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(PCSX360 VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(pcsx360_core STATIC
+    src/core/ee_cpu.cpp
+    src/core/memory.cpp
+)
+target_include_directories(pcsx360_core PUBLIC include)
+target_compile_options(pcsx360_core PRIVATE -Wall -Wextra -Wpedantic)
+
+if(XSDK)
+    add_executable(pcsx360
+        src/xbox360/main.cpp
+    )
+    target_link_libraries(pcsx360 PRIVATE pcsx360_core)
+    target_compile_options(pcsx360 PRIVATE -Wall -Wextra -Wpedantic)
+    xsdk_add_xex(pcsx360)
+else()
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(pcsx360_core_tests tests/core_tests.cpp)
+        target_link_libraries(pcsx360_core_tests PRIVATE pcsx360_core)
+        target_compile_options(pcsx360_core_tests PRIVATE -Wall -Wextra -Wpedantic)
+        add_test(NAME pcsx360-core COMMAND pcsx360_core_tests)
+    endif()
+endif()
