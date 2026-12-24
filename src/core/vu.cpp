@@ -455,9 +455,16 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
         return true;
     }
     case 8U: // IADDIU
-    case 9U: // ISUBIU
-        if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vi_[is] + (op == 8U ? (instruction & 0x7FFU) : -(static_cast<std::int32_t>(instruction & 0x7FFU))));
+    case 9U: { // ISUBIU; immediate is an unsigned 15-bit value in the encoded word.
+        const std::uint32_t immediate = ((instruction >> 10U) & 0x7800U) |
+                                        (instruction & 0x07FFU);
+        if (it != 0U) {
+            const std::int32_t value = static_cast<std::int16_t>(vi_[is]);
+            const std::int32_t delta = static_cast<std::int32_t>(immediate);
+            vi_[it] = static_cast<std::uint16_t>(value + (op == 8U ? delta : -delta));
+        }
         return true;
+    }
     case 48U: // IADD
     case 49U: // ISUB
     case 52U: // IAND
@@ -474,13 +481,13 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             vi_[it] = static_cast<std::uint16_t>(vi_[is] + ((small & 16) ? small - 32 : small));
         }
         return true;
-    case 32U: // B
-        branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U) + 1U + sign_extend_11(instruction)) * 8U;
+    case 32U: // B: TPC was advanced by eight bytes before lower-op decode.
+        branch_target_ = (micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8)) & program_mask();
         branch_delay_ = 2U;
         return true;
     case 33U: // BAL
-        vi_[it] = static_cast<std::uint16_t>((micro_pc_ >> 3U) + 1U);
-        branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U) + 1U + sign_extend_11(instruction)) * 8U;
+        vi_[it] = static_cast<std::uint16_t>((micro_pc_ + 8U) >> 3U);
+        branch_target_ = (micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8)) & program_mask();
         branch_delay_ = 2U;
         return true;
     case 36U: // JR
@@ -493,22 +500,26 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
         branch_delay_ = 2U;
         return true;
     case 40U: // IBEQ
-        if (vi_[is] == vi_[it]) { branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U)+1U+sign_extend_11(instruction))*8U; branch_delay_=2U; }
-        return true;
     case 41U: // IBNE
-        if (vi_[is] != vi_[it]) { branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U)+1U+sign_extend_11(instruction))*8U; branch_delay_=2U; }
-        return true;
     case 44U: // IBLTZ
-        if (static_cast<std::int16_t>(vi_[is]) < 0) { branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U)+1U+sign_extend_11(instruction))*8U; branch_delay_=2U; }
-        return true;
     case 45U: // IBGTZ
-        if (static_cast<std::int16_t>(vi_[is]) > 0) { branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U)+1U+sign_extend_11(instruction))*8U; branch_delay_=2U; }
-        return true;
     case 46U: // IBLEZ
-        if (static_cast<std::int16_t>(vi_[is]) <= 0) { branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U)+1U+sign_extend_11(instruction))*8U; branch_delay_=2U; }
-        return true;
-    case 47U: // IBGEZ
-        if (static_cast<std::int16_t>(vi_[is]) >= 0) { branch_target_ = static_cast<std::uint32_t>((micro_pc_ >> 3U)+1U+sign_extend_11(instruction))*8U; branch_delay_=2U; }
+    case 47U: // IBGEZ: all relative branches target TPC + sign-extended Imm11*8.
+        {
+            const std::int16_t lhs = static_cast<std::int16_t>(vi_[is]);
+            const std::int16_t rhs = static_cast<std::int16_t>(vi_[it]);
+            bool take = false;
+            if (op == 40U) take = lhs == rhs;
+            if (op == 41U) take = lhs != rhs;
+            if (op == 44U) take = lhs < 0;
+            if (op == 45U) take = lhs > 0;
+            if (op == 46U) take = lhs <= 0;
+            if (op == 47U) take = lhs >= 0;
+            if (take) {
+                branch_target_ = (micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8)) & program_mask();
+                branch_delay_ = 2U;
+            }
+        }
         return true;
     default:
         return false;
@@ -537,8 +548,13 @@ VuStepStatus VectorUnit::step_micro() noexcept {
     if ((upper & 0x40000000U) != 0U)
         end_delay_ = 2U;
 
+    const bool immediate_lower = (upper & 0x80000000U) != 0U;
     const bool upper_ok = execute_upper(upper);
-    const bool lower_ok = (upper & 0x80000000U) != 0U || execute_lower(lower);
+    bool lower_ok = true;
+    if (immediate_lower)
+        vi_[kRegI] = lower; // I-bit: the lower word is the 32-bit immediate, not an opcode.
+    else
+        lower_ok = execute_lower(lower);
     if (!upper_ok || !lower_ok)
         return VuStepStatus::UnsupportedOpcode;
 
