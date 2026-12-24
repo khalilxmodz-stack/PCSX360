@@ -1077,7 +1077,13 @@ void test_vu_status_clip_rng_and_vif_registers() {
               pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
           "VU FCOR tests whether CLIP OR the immediate fills all 24 bits");
 
-    vu0.set_control(17U, 0x2048U);
+    vu0.set_vf(1U, {{0U, 0U, 0x7F7FFFFFU, 0x3F800000U}});
+    vu0.set_vf(2U, {{0U, 0xBF800000U, 0x7F7FFFFFU, 0x3F800000U}});
+    const std::uint32_t vadd = (15U << 21U) | (2U << 16U) | (1U << 11U) |
+                               (3U << 6U) | 40U;
+    check(vu0.execute_macro(vadd) == pcsx360::VuStepStatus::Executed &&
+          vu0.mac_flags() == 0x2048U,
+          "VU arithmetic produces the MAC flags used by FM instructions");
     vu0.set_vi(2U, 0x2048U);
     check(run_lower(encode_lower(24U, 9U, 2U, 0U, 0U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(9U) == 1U,
