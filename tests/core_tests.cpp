@@ -933,6 +933,76 @@ void test_vu_macro_and_micro_execution() {
 }
 
 
+
+void test_vu_conversion_flags_and_full_micro_memory() {
+    pcsx360::VectorUnit vu0(false);
+    vu0.set_vf(1U, {{4U, static_cast<std::uint32_t>(-8), 16U, static_cast<std::uint32_t>(-32)}});
+
+    std::array<std::uint8_t, 8> conversion_program{};
+    const std::uint32_t itof0 = 60U | (4U << 6U) | (1U << 11U) |
+                                (2U << 16U) | (15U << 21U);
+    store_le32(conversion_program, 0U, 0U);
+    store_le32(conversion_program, 4U, itof0);
+    check(vu0.load_micro_program(conversion_program), "VU ITOF0 microinstruction loads");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.vf(2U).lane == std::array<std::uint32_t, 4>{
+              0x40800000U, 0xC1000000U, 0x41800000U, 0xC2000000U},
+          "VU ITOF0 writes signed integer lanes as IEEE floats");
+
+    vu0.set_vf(2U, {{0x3FC00000U, 0xC0300000U, 0x40500000U, 0xC0900000U}});
+    const std::uint32_t ftoi4 = 61U | (5U << 6U) | (2U << 11U) |
+                                (3U << 16U) | (15U << 21U);
+    store_le32(conversion_program, 0U, 0U);
+    store_le32(conversion_program, 4U, ftoi4);
+    check(vu0.load_micro_program(conversion_program), "VU FTOI4 microinstruction loads");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.vf(3U).lane == std::array<std::uint32_t, 4>{24U, 0xFFFFFFD4U, 52U, 0xFFFFFFB8U},
+          "VU FTOI4 scales and truncates signed fixed-point values");
+
+    vu0.set_vf(1U, {{0U, 0U, 0x7F7FFFFFU, 0x3F800000U}});
+    vu0.set_vf(2U, {{0U, 0xBF800000U, 0x7F7FFFFFU, 0x3F800000U}});
+    const std::uint32_t vadd = (15U << 21U) | (2U << 16U) | (1U << 11U) |
+                               (3U << 6U) | 40U;
+    check(vu0.execute_macro(vadd) == pcsx360::VuStepStatus::Executed,
+          "VU VADD executes with MAC flag generation");
+    check(vu0.mac_flags() == 0x2048U,
+          "VU MAC flags identify zero, sign and overflow by X/Y/Z lane");
+    check((vu0.control(16U) & 0x0FFFU) == 0x02CBU,
+          "VU STATUS records current and sticky MAC conditions");
+
+    vu0.reset();
+    const std::uint32_t div = (60U << 25U) | 60U | (14U << 6U) |
+                              (1U << 16U) | (2U << 11U);
+    store_le32(conversion_program, 0U, div);
+    store_le32(conversion_program, 4U, 0U);
+    vu0.set_vf(2U, {{0x3F800000U, 0U, 0U, 0U}});
+    vu0.set_vf(1U, {{0U, 0U, 0U, 0U}});
+    check(vu0.load_micro_program(conversion_program), "VU DIV microinstruction loads");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.q() == 0x7F7FFFFFU && (vu0.control(16U) & 0x830U) == 0x820U,
+          "VU DIV by zero sets Q, D and sticky DS status bits");
+
+    vu0.reset();
+    check(vu0.write_micro32(0x0FF8U, 0U) &&
+          vu0.write_micro32(0x0FFCU, 0x40000000U),
+          "VU0 microcode RAM accepts aligned writes at its final instruction slot");
+    vu0.start_micro(0x0FF8U);
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.micro_pc() == 0U,
+          "VU0 micro PC wraps at the physical 4 KiB microcode boundary");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Ended,
+          "VU0 executes zero-filled microcode after wrapping until E-bit retirement");
+
+    pcsx360::VectorUnit vu1(true);
+    check(vu1.write_micro32(0x3FF8U, 0U) &&
+          vu1.write_micro32(0x3FFCU, 0x40000000U),
+          "VU1 microcode RAM accepts writes at its final 16 KiB instruction slot");
+    vu1.start_micro(0x3FF8U);
+    check(vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.micro_pc() == 0U,
+          "VU1 micro PC wraps at its independent 16 KiB boundary");
+}
+
 void test_guest_runner_continues_through_bios_exception_vector() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x500> bios{};
@@ -1613,6 +1683,7 @@ int main() {
     test_bios_reset_stub_runs_through_branch_and_jump();
     test_guest_runner_continues_through_bios_exception_vector();
     test_vu_macro_and_micro_execution();
+    test_vu_conversion_flags_and_full_micro_memory();
     test_vu_micro_lowerop_integer_decode();
     test_vu_micro_transfer_and_indexed_data_ops();
     test_vu_micro_halfword_memory_and_decrement_addressing();

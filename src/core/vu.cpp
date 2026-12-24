@@ -81,6 +81,7 @@ void VectorUnit::reset() noexcept {
     data_memory_.fill(0U);
     program_memory_.fill(0U);
     program_bytes_ = 0U;
+    program_loaded_ = false;
     micro_pc_ = 0U;
     branch_delay_ = 0U;
     branch_target_ = 0U;
@@ -150,8 +151,8 @@ void VectorUnit::set_control(std::uint32_t index, std::uint32_t value) noexcept 
         return; // read-only control registers.
     switch (index) {
     case kRegStatus:
-        vi_[index] = (vi_[index] & 0x3FU) | (value & 0xFC0U);
-        status_flags_ = (status_flags_ & ~0xFU) | (value & 0xFU);
+        status_flags_ = value & 0x0FFFU;
+        vi_[index] = status_flags_;
         break;
     case kRegClip:
         clip_flags_ = value & 0xFFFFFFU;
@@ -194,12 +195,57 @@ std::uint32_t VectorUnit::broadcast_value(std::uint32_t selector, std::uint32_t 
 }
 
 void VectorUnit::update_status_mirror() noexcept {
-    vi_[kRegStatus] = (vi_[kRegStatus] & 0xFC0U) | (status_flags_ & 0xFU) |
-                      ((status_flags_ & 0xFU) << 6U);
+    vi_[kRegStatus] = status_flags_ & 0x0FFFU;
     vi_[kRegMac] = mac_flags_;
     vi_[kRegClip] = clip_flags_;
     vi_[kRegQ] = q_;
     vi_[kRegP] = p_;
+}
+
+std::uint32_t VectorUnit::update_mac_lane(std::uint32_t lane, float value) noexcept {
+    const std::uint32_t shift = 3U - (lane & 3U);
+    const std::uint32_t bits = bits_to_float(value);
+    const std::uint32_t exponent = (bits >> 23U) & 0xFFU;
+    const std::uint32_t sign = bits & 0x80000000U;
+
+    if (sign != 0U)
+        mac_flags_ |= 0x0010U << shift;
+    else
+        mac_flags_ &= ~(0x0010U << shift);
+
+    if (value == 0.0F) {
+        mac_flags_ = (mac_flags_ & ~(0x1100U << shift)) | (0x0001U << shift);
+        return bits;
+    }
+
+    if (exponent == 0U) {
+        mac_flags_ = (mac_flags_ & ~(0x1000U << shift)) | (0x0101U << shift);
+        return sign;
+    }
+
+    if (exponent == 0xFFU) {
+        mac_flags_ = (mac_flags_ & ~(0x0101U << shift)) | (0x1000U << shift);
+        return sign | 0x7F7FFFFFU;
+    }
+
+    mac_flags_ &= ~(0x1101U << shift);
+    return bits;
+}
+
+void VectorUnit::clear_mac_lane(std::uint32_t lane) noexcept {
+    mac_flags_ &= ~(0x1111U << (3U - (lane & 3U)));
+}
+
+void VectorUnit::update_status_from_mac() noexcept {
+    std::uint32_t current = 0U;
+    if ((mac_flags_ & 0x000FU) != 0U) current |= 0x1U;
+    if ((mac_flags_ & 0x00F0U) != 0U) current |= 0x2U;
+    if ((mac_flags_ & 0x0F00U) != 0U) current |= 0x4U;
+    if ((mac_flags_ & 0xF000U) != 0U) current |= 0x8U;
+
+    const std::uint32_t sticky = ((status_flags_ >> 6U) & 0x0FU) | current;
+    status_flags_ = (status_flags_ & 0x0C30U) | current | (sticky << 6U);
+    update_status_mirror();
 }
 
 void VectorUnit::update_control_pc() noexcept {
@@ -216,66 +262,47 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
     const std::uint32_t ft = (instruction >> 16U) & 31U;
     const std::uint32_t fd = (instruction >> 6U) & 31U;
     const std::uint32_t mask = (instruction >> 21U) & 15U;
-    // The architectural register fields for the vector operations.
-    if (op >= 48U && op <= 53U) {
-        const std::uint32_t id = fd & 15U;
-        const std::uint32_t is = fs & 15U;
-        const std::uint32_t it = ft & 15U;
-        if (id == 0U) return true;
-        const std::uint16_t a = static_cast<std::uint16_t>(vi_[is]);
-        const std::uint16_t b = static_cast<std::uint16_t>(vi_[it]);
-        switch (op) {
-        case 48U: vi_[id] = static_cast<std::uint16_t>(static_cast<std::int16_t>(a) + static_cast<std::int16_t>(b)); break;
-        case 49U: vi_[id] = static_cast<std::uint16_t>(static_cast<std::int16_t>(a) - static_cast<std::int16_t>(b)); break;
-        case 50U: vi_[id] = static_cast<std::uint16_t>(static_cast<std::int16_t>(a) + sign_extend_11(instruction)); break;
-        case 52U: vi_[id] = static_cast<std::uint16_t>(a & b); break;
-        case 53U: vi_[id] = static_cast<std::uint16_t>(a | b); break;
-        default: return false;
-        }
-        return true;
-    }
 
+    // The R5900 VU upper opcode table defines only slots 0x00-0x2F.
     if (op > 47U)
         return false;
 
-    // Operations with scalar broadcast use the Ft lane, Q, or I according to the COP2 table.
-    const bool broadcast = (op <= 39U && op != 40U) ||
-                           op == 29U || op == 31U;
-    std::uint32_t scalar = 0U;
-    if (broadcast) {
-        if (op <= 27U) scalar = reg_lane(ft, op & 3U);
-        else if (op == 28U || op == 32U || op == 33U || op == 36U || op == 37U)
-            scalar = q_;
-        else if (op == 29U || op == 30U || op == 31U || op == 34U || op == 35U ||
-                 op == 38U || op == 39U)
-            scalar = vi_[kRegI];
-    }
-
-    if (op == 46U) { // VOPMSUB: vector cross-product accumulator subtraction.
-        if (fd == 0U) return true;
-        const float sx = vu_float(reg_lane(fs, 0)), sy = vu_float(reg_lane(fs, 1));
-        const float sz = vu_float(reg_lane(fs, 2));
-        const float tx = vu_float(reg_lane(ft, 0)), ty = vu_float(reg_lane(ft, 1));
-        const float tz = vu_float(reg_lane(ft, 2));
+    if (op == 46U) { // OPMSUB updates X/Y/Z and their MAC flags.
+        const float sx = vu_float(reg_lane(fs, 0U));
+        const float sy = vu_float(reg_lane(fs, 1U));
+        const float sz = vu_float(reg_lane(fs, 2U));
+        const float tx = vu_float(reg_lane(ft, 0U));
+        const float ty = vu_float(reg_lane(ft, 1U));
+        const float tz = vu_float(reg_lane(ft, 2U));
         const float values[3] = {
             vu_float(acc_.lane[0]) - sy * tz,
             vu_float(acc_.lane[1]) - sz * tx,
             vu_float(acc_.lane[2]) - sx * ty
         };
-        for (std::uint32_t lane = 0; lane < 3U; ++lane)
-            if ((mask & (1U << lane)) != 0U)
-                vf_[fd].lane[lane] = normalized_result(values[lane]);
+        for (std::uint32_t lane = 0; lane < 3U; ++lane) {
+            const std::uint32_t value = update_mac_lane(lane, values[lane]);
+            if (fd != 0U)
+                vf_[fd].lane[lane] = value;
+        }
+        update_status_from_mac();
         return true;
     }
 
-    if (op == 20U || op == 21U || op == 22U || op == 23U ||
-        op == 29U || op == 31U || op == 43U || op == 47U) {
-        if (fd == 0U) return true;
+    const bool min_max = (op >= 16U && op <= 23U) ||
+                         op == 29U || op == 31U || op == 43U || op == 47U;
+    if (min_max) {
+        if (fd == 0U)
+            return true;
         for (std::uint32_t lane = 0; lane < 4U; ++lane) {
-            if ((mask & (1U << lane)) == 0U) continue;
-            const std::uint32_t rhs = (op >= 16U && op <= 23U)
-                ? reg_lane(ft, op & 3U)
-                : ((op == 43U || op == 47U) ? reg_lane(ft, lane) : scalar);
+            if ((mask & (1U << lane)) == 0U)
+                continue;
+            std::uint32_t rhs = 0U;
+            if (op >= 16U && op <= 23U)
+                rhs = reg_lane(ft, op & 3U);
+            else if (op == 29U || op == 31U)
+                rhs = vi_[kRegI];
+            else
+                rhs = reg_lane(ft, lane);
             const std::uint32_t lhs = reg_lane(fs, lane);
             const bool is_max = (op >= 16U && op <= 19U) || op == 29U || op == 43U;
             vf_[fd].lane[lane] = is_max ? fp_max(lhs, rhs) : fp_min(lhs, rhs);
@@ -283,43 +310,84 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
         return true;
     }
 
-    const bool madd = op == 8U || op == 9U || op == 10U || op == 11U ||
-        op == 33U || op == 35U || op == 41U;
-    const bool msub = op == 12U || op == 13U || op == 14U || op == 15U ||
-        op == 37U || op == 39U || op == 45U;
-    const std::uint32_t destination = fd;
-    if (destination == 0U)
-        return true;
+    const bool madd = (op >= 8U && op <= 11U) || op == 33U || op == 35U || op == 41U;
+    const bool msub = (op >= 12U && op <= 15U) || op == 37U || op == 39U || op == 45U;
+    const bool add = op <= 3U || op == 32U || op == 34U || op == 40U;
+    const bool sub = (op >= 4U && op <= 7U) || op == 36U || op == 38U || op == 44U;
+    const bool mul = (op >= 24U && op <= 28U) || op == 30U || op == 42U;
+    if (!madd && !msub && !add && !sub && !mul)
+        return false;
+
+    const bool broadcast = op < 40U;
+    std::uint32_t scalar = 0U;
+    if (broadcast) {
+        if (op <= 27U)
+            scalar = reg_lane(ft, op & 3U);
+        else if (op == 28U || op == 32U || op == 33U || op == 36U || op == 37U)
+            scalar = q_;
+        else
+            scalar = vi_[kRegI];
+    }
 
     for (std::uint32_t lane = 0; lane < 4U; ++lane) {
-        if ((mask & (1U << lane)) == 0U) continue;
+        if ((mask & (1U << lane)) == 0U) {
+            clear_mac_lane(lane);
+            continue;
+        }
+
         const float lhs = vu_float(reg_lane(fs, lane));
-        const float rhs = broadcast ? vu_float(scalar) : vu_float(reg_lane(ft, lane));
+        const float rhs = vu_float(broadcast ? scalar : reg_lane(ft, lane));
         const float old_acc = vu_float(acc_.lane[lane]);
         float result = 0.0F;
-        if (madd) result = old_acc + lhs * rhs;
-        else if (msub) result = old_acc - lhs * rhs;
-        else if (op <= 3U || op == 32U || op == 34U || op == 40U) result = lhs + rhs;
-        else if ((op >= 4U && op <= 7U) || op == 36U || op == 38U || op == 44U) result = lhs - rhs;
-        else if ((op >= 24U && op <= 28U) || op == 30U || op == 42U) result = lhs * rhs;
-        else return false;
+        if (madd)
+            result = old_acc + lhs * rhs;
+        else if (msub)
+            result = old_acc - lhs * rhs;
+        else if (add)
+            result = lhs + rhs;
+        else if (sub)
+            result = lhs - rhs;
+        else
+            result = lhs * rhs;
 
-        const std::uint32_t value = normalized_result(result);
-        vf_[destination].lane[lane] = value;
+        const std::uint32_t value = update_mac_lane(lane, result);
+        if (fd != 0U)
+            vf_[fd].lane[lane] = value;
     }
-    update_status_mirror();
+    update_status_from_mac();
     return true;
 }
 
 bool VectorUnit::load_micro_program(std::span<const std::uint8_t> bytes,
                                     std::uint32_t start_pc) noexcept {
     if (bytes.empty() || bytes.size() > program_memory_size() ||
-        (bytes.size() & 7U) != 0U || (start_pc & 7U) != 0U)
+        (bytes.size() & 7U) != 0U || (start_pc & 7U) != 0U ||
+        start_pc >= program_memory_size())
         return false;
     program_memory_.fill(0U);
     std::copy(bytes.begin(), bytes.end(), program_memory_.begin());
     program_bytes_ = static_cast<std::uint32_t>(bytes.size());
+    program_loaded_ = true;
     start_micro(start_pc);
+    return true;
+}
+
+bool VectorUnit::read_micro32(std::uint32_t address, std::uint32_t& value) const noexcept {
+    if ((address & 3U) != 0U || address > program_memory_size() - 4U)
+        return false;
+    value = 0U;
+    for (unsigned int byte = 0; byte < 4U; ++byte)
+        value |= static_cast<std::uint32_t>(program_memory_[address + byte]) << (byte * 8U);
+    return true;
+}
+
+bool VectorUnit::write_micro32(std::uint32_t address, std::uint32_t value) noexcept {
+    if ((address & 3U) != 0U || address > program_memory_size() - 4U)
+        return false;
+    for (unsigned int byte = 0; byte < 4U; ++byte)
+        program_memory_[address + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
+    program_loaded_ = true;
+    program_bytes_ = std::max(program_bytes_, address + 4U);
     return true;
 }
 
@@ -327,8 +395,10 @@ void VectorUnit::start_micro(std::uint32_t start_pc) noexcept {
     micro_pc_ = start_pc & program_mask() & ~7U;
     branch_delay_ = 0U;
     branch_target_ = 0U;
+    delayed_branch_target_ = 0U;
+    delayed_branch_pending_ = false;
     end_delay_ = 0U;
-    micro_running_ = program_bytes_ != 0U;
+    micro_running_ = program_loaded_;
     vi_[kRegTpc] = micro_pc_ >> 3U;
     vi_[kRegVpuStat] = micro_running_ ? (vi_[kRegVpuStat] | 1U) : (vi_[kRegVpuStat] & ~1U);
 }
@@ -337,92 +407,152 @@ bool VectorUnit::execute_upper(std::uint32_t instruction) noexcept {
     const std::uint32_t op = instruction & 0x3FU;
     if (op < 48U)
         return execute_upper_op(instruction, op);
-
-    // Special upper opcodes use the FD field as an index into one of four small tables.
     if (op < 60U || op > 63U)
         return false;
+
     const std::uint32_t sub = (instruction >> 6U) & 31U;
     const std::uint32_t bank = op - 60U;
     const std::uint32_t fs = (instruction >> 11U) & 31U;
     const std::uint32_t ft = (instruction >> 16U) & 31U;
     const std::uint32_t mask = (instruction >> 21U) & 15U;
-    const auto binary_acc = [&](bool subtract, std::uint32_t broadcast_selector) {
-        const std::uint32_t scalar = broadcast_value(broadcast_selector, ft);
-        for (std::uint32_t lane = 0; lane < 4U; ++lane) {
-            if ((mask & (1U << lane)) == 0U) continue;
-            const std::uint32_t rhs = (broadcast_selector <= 3U)
-                ? reg_lane(ft, broadcast_selector) : scalar;
-            const float a = vu_float(reg_lane(fs, lane));
-            const float b = vu_float(rhs);
-            acc_.lane[lane] = normalized_result(subtract ? a - b : a + b);
-        }
+
+    // selector: 0..3 = broadcast VF lane, 4 = Q, 5 = I, 6 = matching VF lane.
+    const auto scalar_for_lane = [&](std::uint32_t selector, std::uint32_t lane) {
+        if (selector <= 3U) return reg_lane(ft, selector);
+        if (selector == 4U) return q_;
+        if (selector == 5U) return vi_[kRegI];
+        return reg_lane(ft, lane);
     };
-    if (bank == 0U && sub <= 11U) {
-        if (sub <= 3U) binary_acc(true, sub);
-        else if (sub == 4U || sub == 5U) {
-            const unsigned shift = sub == 4U ? 0U : 4U;
-            for (std::uint32_t lane=0; lane<4U; ++lane) if ((mask & (1U<<lane)) != 0U) {
-                const float f = static_cast<float>(static_cast<std::int32_t>(reg_lane(fs,lane)));
-                acc_.lane[lane] = normalized_result(std::ldexp(f, -static_cast<int>(shift)));
+    const auto accumulate = [&](std::uint32_t mode, std::uint32_t selector) {
+        for (std::uint32_t lane = 0; lane < 4U; ++lane) {
+            if ((mask & (1U << lane)) == 0U) {
+                clear_mac_lane(lane);
+                continue;
             }
-        } else if (sub == 6U || sub == 7U) binary_acc(false, sub == 7U ? 4U : 0U);
-        else if (sub == 8U) binary_acc(false,4U);
-        else if (sub == 9U) binary_acc(true,4U);
-        else if (sub == 10U) binary_acc(false,0U);
-        else binary_acc(true,0U);
-        return true;
-    }
-    if (bank == 1U && sub <= 11U) {
-        if (sub == 7U) { // ABS
-            for (std::uint32_t lane=0; lane<4U; ++lane)
-                if ((mask & (1U<<lane)) != 0U && ft != 0U)
-                    vf_[ft].lane[lane] = reg_lane(fs,lane) & 0x7FFFFFFFU;
-            return true;
-        }
-        if (sub == 4U || sub == 5U) {
-            for (std::uint32_t lane=0; lane<4U; ++lane) if ((mask & (1U<<lane)) != 0U)
-                acc_.lane[lane] = normalized_result(std::ldexp(static_cast<float>(static_cast<std::int32_t>(reg_lane(fs,lane))), sub==4U?-4:-0));
-            return true;
-        }
-        binary_acc(sub == 1U || sub == 3U || sub == 9U || sub == 11U, sub <= 3U ? (sub & 3U) : 4U);
-        return true;
-    }
-    if (bank == 2U && sub <= 11U) {
-        if (sub == 4U || sub == 5U) {
-            for (std::uint32_t lane=0; lane<4U; ++lane) if ((mask & (1U<<lane)) != 0U)
-                acc_.lane[lane] = normalized_result(std::ldexp(static_cast<float>(static_cast<std::int32_t>(reg_lane(fs,lane))), sub==4U?-12:12));
-            return true;
-        }
-        if (sub == 11U) { // OPMULA.
-            acc_.lane[0] = normalized_result(vu_float(reg_lane(fs,1U))*vu_float(reg_lane(ft,2U)));
-            acc_.lane[1] = normalized_result(vu_float(reg_lane(fs,2U))*vu_float(reg_lane(ft,0U)));
-            acc_.lane[2] = normalized_result(vu_float(reg_lane(fs,0U))*vu_float(reg_lane(ft,1U)));
-            return true;
-        }
-        binary_acc(sub == 1U || sub == 3U || sub == 9U, sub <= 3U ? (sub & 3U) : 5U);
-        return true;
-    }
-    if (bank == 3U && sub <= 11U) {
-        if (sub == 4U || sub == 5U) {
-            for (std::uint32_t lane=0; lane<4U; ++lane) if ((mask & (1U<<lane)) != 0U)
-                acc_.lane[lane] = normalized_result(std::ldexp(static_cast<float>(static_cast<std::int32_t>(reg_lane(fs,lane))), sub==4U?-15:15));
-            return true;
-        }
-        if (sub == 7U) { // CLIP.
-            const std::uint32_t limit_bits = reg_lane(ft,3U);
-            const std::uint32_t limit = (limit_bits & 0x7F800000U) ? (limit_bits & 0x7FFFFFFFU) : 0x007FFFFFU;
-            clip_flags_ = (clip_flags_ << 6U) & 0xFFFFFFU;
-            constexpr std::uint32_t signs[2] = {0U,0x80000000U};
-            for(std::uint32_t lane=0;lane<3U;++lane) {
-                const std::uint32_t value = reg_lane(fs,lane);
-                if (static_cast<std::int32_t>(value ^ signs[0]) > static_cast<std::int32_t>(limit)) clip_flags_ |= 1U<<(lane*2U);
-                if (static_cast<std::int32_t>(value ^ signs[1]) > static_cast<std::int32_t>(limit)) clip_flags_ |= 1U<<(lane*2U+1U);
+            const float lhs = vu_float(reg_lane(fs, lane));
+            const float rhs = vu_float(scalar_for_lane(selector, lane));
+            const float old_acc = vu_float(acc_.lane[lane]);
+            float result = 0.0F;
+            switch (mode) {
+            case 0U: result = lhs + rhs; break;
+            case 1U: result = lhs - rhs; break;
+            case 2U: result = old_acc + lhs * rhs; break;
+            case 3U: result = old_acc - lhs * rhs; break;
+            default: result = lhs * rhs; break;
             }
-            vi_[kRegClip] = clip_flags_;
+            acc_.lane[lane] = update_mac_lane(lane, result);
+        }
+        update_status_from_mac();
+    };
+
+    if (sub <= 3U) {
+        accumulate(sub, bank);
+        return true;
+    }
+
+    if (sub == 4U || sub == 5U) {
+        if (ft == 0U)
+            return true;
+        constexpr std::uint32_t offsets[4] = {0U, 4U, 12U, 15U};
+        const std::uint32_t offset = offsets[bank];
+        for (std::uint32_t lane = 0; lane < 4U; ++lane) {
+            if ((mask & (1U << lane)) == 0U)
+                continue;
+            const std::uint32_t source = reg_lane(fs, lane);
+            if (sub == 4U) {
+                const float converted = std::ldexp(
+                    static_cast<float>(static_cast<std::int32_t>(source)),
+                    -static_cast<int>(offset));
+                vf_[ft].lane[lane] = normalized_result(converted);
+            } else {
+                const float scaled = std::ldexp(vu_float(source), static_cast<int>(offset));
+                const std::uint32_t bits = bits_to_float(scaled);
+                if ((bits & 0x7F800000U) >= 0x4F000000U)
+                    vf_[ft].lane[lane] = (bits & 0x80000000U) != 0U ? 0x80000000U : 0x7FFFFFFFU;
+                else
+                    vf_[ft].lane[lane] = static_cast<std::uint32_t>(static_cast<std::int32_t>(scaled));
+            }
+        }
+        return true;
+    }
+
+    if (sub == 6U) {
+        accumulate(4U, bank);
+        return true;
+    }
+
+    if (sub == 7U) {
+        if (bank == 0U) {
+            accumulate(4U, 4U); // MULAq
             return true;
         }
-        return true; // NOP and reserved accumulator variants are inert until their pipeline is modeled.
+        if (bank == 1U) {
+            if (ft != 0U)
+                for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                    if ((mask & (1U << lane)) != 0U)
+                        vf_[ft].lane[lane] = reg_lane(fs, lane) & 0x7FFFFFFFU;
+            return true; // ABS
+        }
+        if (bank == 2U) {
+            accumulate(4U, 5U); // MULAi
+            return true;
+        }
+
+        std::uint32_t limit_bits = reg_lane(ft, 3U);
+        const std::uint32_t limit = (limit_bits & 0x7F800000U) != 0U
+            ? (limit_bits & 0x7FFFFFFFU) : 0x007FFFFFU;
+        clip_flags_ = (clip_flags_ << 6U) & 0xFFFFFFU;
+        for (std::uint32_t lane = 0; lane < 3U; ++lane) {
+            const std::uint32_t value = reg_lane(fs, lane);
+            if (static_cast<std::int32_t>(value) > static_cast<std::int32_t>(limit))
+                clip_flags_ |= 1U << (lane * 2U);
+            if (static_cast<std::int32_t>(value ^ 0x80000000U) > static_cast<std::int32_t>(limit))
+                clip_flags_ |= 1U << (lane * 2U + 1U);
+        }
+        vi_[kRegClip] = clip_flags_;
+        return true; // CLIP
     }
+
+    if (sub == 8U || sub == 9U) {
+        const bool add_form = sub == 8U;
+        const std::uint32_t mode = (bank == 0U || bank == 2U)
+            ? (add_form ? 0U : 1U)
+            : (add_form ? 2U : 3U);
+        const std::uint32_t selector = bank <= 1U ? 4U : 5U;
+        accumulate(mode, selector);
+        return true;
+    }
+
+    if (sub == 10U) {
+        if (bank == 0U) accumulate(0U, 6U);
+        else if (bank == 1U) accumulate(2U, 6U);
+        else if (bank == 2U) accumulate(4U, 6U);
+        else return false;
+        return true;
+    }
+
+    if (sub == 11U) {
+        if (bank == 0U) {
+            accumulate(1U, 6U);
+            return true;
+        }
+        if (bank == 1U) {
+            accumulate(3U, 6U);
+            return true;
+        }
+        if (bank == 2U) {
+            const float x = vu_float(reg_lane(fs, 1U)) * vu_float(reg_lane(ft, 2U));
+            const float y = vu_float(reg_lane(fs, 2U)) * vu_float(reg_lane(ft, 0U));
+            const float z = vu_float(reg_lane(fs, 0U)) * vu_float(reg_lane(ft, 1U));
+            acc_.lane[0] = update_mac_lane(0U, x);
+            acc_.lane[1] = update_mac_lane(1U, y);
+            acc_.lane[2] = update_mac_lane(2U, z);
+            update_status_from_mac();
+            return true;
+        }
+        return true; // The VU table defines this one slot as NOP.
+    }
+
     return false;
 }
 
@@ -547,12 +677,20 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 if (is != 0U) vi_[is] = static_cast<std::uint16_t>(vi_[is] + 1U);
                 return true;
             case 14U: { // DIV Q,VF[Fs][Fsf]/VF[Ft][Ftf]
-                const float numerator = vu_float(reg_lane(fs, fsf));
-                const float denominator = vu_float(reg_lane(ft, ftf));
-                q_ = normalized_result(denominator == 0.0F
-                    ? std::copysign(std::numeric_limits<float>::max(), numerator)
-                    : numerator / denominator);
-                vi_[kRegQ] = q_;
+                const std::uint32_t numerator_bits = reg_lane(fs, fsf);
+                const std::uint32_t denominator_bits = reg_lane(ft, ftf);
+                const float numerator = vu_float(numerator_bits);
+                const float denominator = vu_float(denominator_bits);
+                status_flags_ &= ~0x30U;
+                if (denominator == 0.0F) {
+                    status_flags_ |= numerator == 0.0F ? 0x10U : 0x20U;
+                    const bool negative = ((numerator_bits ^ denominator_bits) & 0x80000000U) != 0U;
+                    q_ = negative ? 0xFF7FFFFFU : 0x7F7FFFFFU;
+                } else {
+                    q_ = normalized_result(numerator / denominator);
+                }
+                status_flags_ |= (status_flags_ & 0x30U) << 6U;
+                update_status_mirror();
                 return true;
             }
             case 15U: // MTIR VI[It],VF[Fs][Fsf]
@@ -576,10 +714,17 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 store_vector(fs, indexed_address(it));
                 if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vi_[it] + 1U);
                 return true;
-            case 14U: // SQRT Q,VF[Fs][Fsf]
-                q_ = normalized_result(std::sqrt(std::max(0.0F, vu_float(reg_lane(fs, fsf)))));
-                vi_[kRegQ] = q_;
+            case 14U: { // SQRT Q,VF[Ft][Ftf]
+                const std::uint32_t operand_bits = reg_lane(ft, ftf);
+                const float operand = vu_float(operand_bits);
+                status_flags_ &= ~0x30U;
+                if ((operand_bits & 0x80000000U) != 0U)
+                    status_flags_ |= 0x10U;
+                q_ = normalized_result(std::sqrt(std::fabs(operand)));
+                status_flags_ |= (status_flags_ & 0x30U) << 6U;
+                update_status_mirror();
                 return true;
+            }
             case 15U: // MFIR VFt,VI[Is]
                 if (ft != 0U) {
                     const std::uint32_t value = static_cast<std::uint32_t>(
@@ -597,13 +742,22 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 if (is != 0U) vi_[is] = static_cast<std::uint16_t>(vi_[is] - 1U);
                 load_vector(ft, indexed_address(is));
                 return true;
-            case 14U: { // RSQRT Q,VF[Fs][Fsf]/sqrt(VF[Ft][Ftf])
-                const float numerator = vu_float(reg_lane(fs, fsf));
-                const float denominator = std::sqrt(std::max(0.0F, vu_float(reg_lane(ft, ftf))));
-                q_ = normalized_result(denominator == 0.0F
-                    ? std::copysign(std::numeric_limits<float>::max(), numerator)
-                    : numerator / denominator);
-                vi_[kRegQ] = q_;
+            case 14U: { // RSQRT Q,VF[Fs][Fsf]/sqrt(abs(VF[Ft][Ftf]))
+                const std::uint32_t numerator_bits = reg_lane(fs, fsf);
+                const std::uint32_t denominator_bits = reg_lane(ft, ftf);
+                const float numerator = vu_float(numerator_bits);
+                const float operand = vu_float(denominator_bits);
+                status_flags_ &= ~0x30U;
+                if ((denominator_bits & 0x80000000U) != 0U)
+                    status_flags_ |= 0x10U;
+                if (operand == 0.0F) {
+                    status_flags_ |= numerator == 0.0F ? 0x10U : 0x20U;
+                    q_ = (numerator_bits & 0x80000000U) | 0x7F7FFFFFU;
+                } else {
+                    q_ = normalized_result(numerator / std::sqrt(std::fabs(operand)));
+                }
+                status_flags_ |= (status_flags_ & 0x30U) << 6U;
+                update_status_mirror();
                 return true;
             }
             case 15U: { // ILWR VI[It],(VI[Is])
@@ -681,21 +835,14 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
 }
 
 VuStepStatus VectorUnit::step_micro() noexcept {
-    if (!micro_running_ || program_bytes_ == 0U)
+    if (!micro_running_ || !program_loaded_)
         return VuStepStatus::NotRunning;
 
     const std::uint32_t pc = micro_pc_ & program_mask() & ~7U;
-    if (pc + 8U > program_bytes_)
+    std::uint32_t lower = 0U;
+    std::uint32_t upper = 0U;
+    if (!read_micro32(pc, lower) || !read_micro32(pc + 4U, upper))
         return VuStepStatus::ProgramFault;
-
-    const auto read_word = [&](std::uint32_t address) {
-        std::uint32_t result = 0U;
-        for (unsigned b=0;b<4U;++b)
-            result |= static_cast<std::uint32_t>(program_memory_[address+b])<<(b*8U);
-        return result;
-    };
-    const std::uint32_t lower = read_word(pc);
-    const std::uint32_t upper = read_word(pc+4U);
     micro_pc_ = (pc + 8U) & program_mask();
     ++micro_cycles_;
 
