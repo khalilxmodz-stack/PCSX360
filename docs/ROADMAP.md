@@ -20,10 +20,10 @@
 - [x] Add COP0 register transfers, basic status/cause/EPC behavior, ERET, basic TLB register commands/probe and interrupt entry.
 - [x] Add COP1 single-precision arithmetic, moves, basic predicates and word conversions.
 - [x] Add exception entry, EPC, Cause.ExcCode, Cause.BD and BadVAddr.
-- [ ] Build the scalar R5900 table-driven differential suite and close remaining scalar instruction/exception discrepancies.
+- [ ] Add table-driven differential coverage for branch/REGIMM, memory instructions and load/store corner cases.
 - [ ] Add full TLB translation, page-mask handling, refill/invalid/modification exceptions and address-space tests.
 - [ ] Add FPU rounding modes, exception flags, condition-code edge cases, denormal and NaN behavior.
-- [ ] Expand source-derived differential coverage to all scalar R5900 opcodes and branch/load/store corner cases.
+- [ ] Expand source-derived differential coverage to all remaining scalar branches, REGIMM and memory operations.
 - [ ] Verify the full core and XEX on the Xbox 360 PowerPC toolchain and hardware.
 
 ## 0.3 — VU and IOP
