@@ -34,6 +34,7 @@ enum class EeExceptionCode : std::uint8_t {
     ReservedInstruction = 10,
     CoprocessorUnusable = 11,
     Overflow = 12,
+    Trap = 13,
     FloatingPoint = 15,
 };
 
@@ -112,6 +113,7 @@ private:
     std::array<TlbEntry, 48> tlb_{};
     std::array<std::uint32_t, 32> fpr_{};
     std::uint32_t fcr31_{0x01000001U};
+    std::uint32_t sa_{};
 
     std::uint32_t pc_{};
     std::uint32_t next_pc_{4};
