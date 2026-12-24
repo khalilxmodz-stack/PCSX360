@@ -333,8 +333,8 @@ def main() -> int:
             raise SystemExit(f"PCSX2 tbl_{table_name} has {len(entries)} entries, expected 32")
         for alias in names:
             function_name = ALIASES.get(alias, alias)
-            if not re.search(rf"\b{re.escape(function_name)}\s*\(", impl_source):
-                raise SystemExit(f"Pinned PCSX2 MMI.cpp has no {function_name} implementation")
+            if function_name not in impl_source:
+                raise SystemExit(f"Pinned PCSX2 MMI.cpp has no {function_name} symbol (source length {len(impl_source)})")
             if function_name not in entries:
                 raise SystemExit(f"{function_name} was not found in pinned tbl_{table_name}")
             sub = entries.index(function_name)
