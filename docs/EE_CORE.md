@@ -45,39 +45,45 @@ Five source-derived differential suites are connected to CTest:
 4. **Branch and delay-slot flow:** 48 vectors for each standard branch, branch-likely, REGIMM branch/link form and jump form.
 5. **Memory operations:** 48 vectors for each of 21 byte/halfword/word/doubleword/quadword load/store forms (1,008 vectors), comparing destination GPR halves, all 64 observed RAM bytes, and alignment exception state. The oracle verifies the corresponding implementation functions and opcode table entries in the pinned PCSX2 source.
 
-The Python oracles are independently expressed from the pinned PCSX2 source and table layouts; they are **not** the PCSX2 desktop interpreter compiled and executed as a second binary. These suites provide reproducible source-derived differential coverage, not proof of full ISA conformance. These are source-derived Python oracles, not the PCSX2 desktop interpreter compiled and executed as a second binary. Full memory-space/device behavior, complete COP0/COP1 timing and TLB translation still need additional differential coverage.
+The Python oracles are independently expressed from the pinned PCSX2 source and table layouts; they are **not** the PCSX2 desktop interpreter compiled and executed as a second binary. These suites provide reproducible source-derived differential coverage, not proof of full ISA conformance. Full memory-space/device behavior and complete COP0/COP1 timing still need additional differential coverage.
 
 ## COP0 and exceptions
 
 Implemented basics:
 - MFC0/MTC0, Status, Cause, EPC, BadVAddr and Count/Compare register behavior.
-- TLB read/write/probe register commands with a 48-entry storage array.
+- TLB read/write/probe commands backed by a 48-entry array, with PageMask, EntryHi/EntryLo and ASID-aware matching.
+- Optional virtual-address translation for kuseg/sseg/kseg2, while KSEG0/KSEG1 remain direct-mapped.
+- TLB valid/dirty/global checks, TLB-load/store refill versus invalid exceptions, TLB-modification exceptions, and the refill exception vector.
+- CP0 Context/EntryHi/BadVAddr updates on translation exceptions.
+- Count/Compare timer interrupt assertion and a basic Random/Wired replacement counter.
 - ERET and EI/DI.
 - Maskable interrupt input lines and interrupt eligibility from IE/EIE, IM and pending IP bits.
 - Exception vector selection from BEV, EXL entry, ExcCode, EPC and Cause.BD.
 - Address-load/store exceptions on unaligned or out-of-range memory access.
 
 Still missing:
-- Translation through the TLB on memory accesses.
-- TLB refill/invalid/modified exception distinctions and page-mask corner cases.
-- Full CP0 register side effects/timing and Random/Wired behavior.
-- Complete interrupt source timing and the EE event scheduler.
+- TLB translation currently remains opt-in through set_tlb_translation_enabled(); it must be wired to normal guest execution before BIOS/game boot.
+- Additional legal PageMask combinations, ASID switching, wired-slot preservation, and TLB corner cases need direct PCSX2 differential tests.
+- Random advances per interpreted instruction and Count advances once per instruction in this bring-up model; exact EE timer/divider timing is not yet modeled.
+- Full CP0 register side effects, interrupt source timing and the EE event scheduler.
 
 ## COP1
 
 Implemented basics:
 - MFC1/MTC1, CFC1/CTC1.
-- ADD.S, SUB.S, MUL.S, DIV.S, SQRT.S, ABS.S, MOV.S and NEG.S.
-- Basic C.F/C.EQ/C.LT/C.LE condition-code behavior.
-- CVT.W.S and CVT.S.W.
+- ADD.S, SUB.S, MUL.S, DIV.S, SQRT.S, RSQRT.S, ABS.S, MOV.S, NEG.S, MAX.S and MIN.S.
+- ADDA.S/SUBA.S/MULA.S accumulator operations and MADD.S/MSUB.S/MADDA.S/MSUBA.S.
+- C.F/C.EQ/C.LT/C.LE condition-code behavior.
+- CVT.W.S with the four FCR31 rounding modes and CVT.S.W.
+- Initial FCR31 invalid/divide-by-zero/overflow/inexact cause and sticky-flag handling for the implemented operations.
 
 Still missing:
-- Correct PS2-specific FPU rounding and exception flags.
-- Full NaN, denormal, signaling comparison and overflow/underflow corner cases.
+- Exhaustive PS2-specific rounding and exception behavior, including all underflow/overflow/inexact combinations.
+- Full NaN payload, denormal, signaling comparison and FPU accumulator edge-case compatibility.
 - Full COP1 opcode coverage and FPU pipeline timing.
 
 ## Tests
 
-Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, MMI table coverage, exceptions, interrupts, and basic COP1 arithmetic. The two source-derived MMI differential suites run under CTest in host CI.
+Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, TLB mappings and fault classes, REGIMM immediate traps, MMI table coverage, exceptions, interrupts, and COP1 accumulator/rounding/exception behavior. Five source-derived differential suites plus the core test run under CTest in host CI.
 
-The tests are not a complete ISA conformance suite. The next correctness step is full TLB translation and more exact CP0/COP1 semantics, with additional REGIMM immediate-trap edge cases.
+The tests are not a complete ISA conformance suite. The next correctness step is to enable translated addressing for the normal guest path, extend TLB/CP0/FPU differential coverage, and add device-memory translation support.
