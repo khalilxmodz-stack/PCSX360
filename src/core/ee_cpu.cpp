@@ -991,14 +991,14 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
             put32(result, 3U, lane32(hi_, 2U));
             break;
         }
-        case 24: // PEXEH
+        case 26: // PEXEH
             for (unsigned i = 0; i < 8; ++i) {
                 const unsigned source = (i / 4U) * 4U + ((i % 4U) == 0U ? 2U :
                     (i % 4U) == 1U ? 1U : (i % 4U) == 2U ? 0U : 3U);
                 put16(result, i, lane16(b, source));
             }
             break;
-        case 25: // PREVH
+        case 27: // PREVH
             for (unsigned i = 0; i < 8; ++i) put16(result, i, lane16(b, (i / 4U) * 4U + (3U - (i % 4U))));
             break;
         case 29: { // PDIVBW: four signed word lanes divided by Rt halfword lane zero.
