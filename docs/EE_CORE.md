@@ -47,23 +47,30 @@ Five source-derived differential suites are connected to CTest:
 
 The Python oracles are independently expressed from the pinned PCSX2 source and table layouts; they are **not** the PCSX2 desktop interpreter compiled and executed as a second binary. These suites provide reproducible source-derived differential coverage, not proof of full ISA conformance. Full memory-space/device behavior and complete COP0/COP1 timing still need additional differential coverage.
 
+## BIOS ROM and reset
+
+- User BIOS images (up to 4 MiB) are loaded through `Ps2Memory::load_bios()` or `load_bios_file()` and mapped read-only at physical `0x1FC00000`.
+- The physical ROM is visible through KSEG0 (`0x9FC00000`) and KSEG1 (`0xBFC00000`) aliases. ROM writes are rejected.
+- `reset_for_bios_boot()` starts at `0xBFC00000`, enables translated guest addressing, and initializes the PCSX2-referenced EE reset state: Status `0x70400004`, Config `0x440`, PRid `0x2E20`, Random `47`, Wired `0`.
+- Host tests fetch a BIOS reset-vector instruction, a general-exception handler instruction and a TLB-refill handler instruction from the mapped ROM. The Xbox title loads the file and executes the first BIOS instruction only; full BIOS boot is not claimed.
+
 ## COP0 and exceptions
 
 Implemented basics:
 - MFC0/MTC0, Status, Cause, EPC, BadVAddr and Count/Compare register behavior.
 - TLB read/write/probe commands backed by a 48-entry array, with PageMask, EntryHi/EntryLo and ASID-aware matching.
-- Virtual-address translation is enabled by `reset_for_guest_boot()` before guest entry for kuseg/sseg/kseg2, while KSEG0/KSEG1 remain direct-mapped. `reset()` remains available for flat host tests.
+- Virtual-address translation is enabled by `reset_for_guest_boot()` and `reset_for_bios_boot()` before guest entry for kuseg/sseg/kseg2, while KSEG0/KSEG1 remain direct-mapped. `reset()` remains available for flat host tests.
 - TLB valid/dirty/global checks, TLB-load/store refill versus invalid exceptions, TLB-modification exceptions, and the refill exception vector.
 - CP0 Context/EntryHi/BadVAddr updates on translation exceptions.
-- Count/Compare timer interrupt assertion and a basic Random/Wired replacement counter.
+- Count/Compare timer interrupt assertion (including Count wrap) and a Random/Wired replacement counter; TLBWR uses the current Random slot and wraps within Wired..47.
 - ERET and EI/DI.
 - Maskable interrupt input lines and interrupt eligibility from IE/EIE, IM and pending IP bits.
-- Exception vector selection from BEV, EXL entry, ExcCode, EPC and Cause.BD.
+- Exception vector selection from BEV, EXL entry, ExcCode, EPC and Cause.BD, including the bootstrap refill, general and interrupt vectors.
 - Address-load/store exceptions on unaligned or out-of-range memory access.
 
 Still missing:
-- Guest execution now starts with TLB translation enabled. The Xbox smoke title exercises KSEG0 under that setting. Real BIOS boot still needs BIOS ROM loading/mapping; the current synthetic bootstrap is not a BIOS implementation.
-- Additional legal PageMask combinations, ASID switching, wired-slot preservation, and TLB corner cases need direct PCSX2 differential tests.
+- The Xbox title loads a BIOS file and validates one reset-vector instruction fetch. Continuing through the full BIOS still requires more EE opcodes, event scheduling and device behavior.
+- The core tests all 48 TLB slots, ASID switching, seven supported PageMask encodings, TLBWI/TLBWR/TLBR/TLBP and Wired-preserved replacement range. More direct PCSX2 differential coverage is still needed.
 - Random advances per interpreted instruction and Count advances once per instruction in this bring-up model; exact EE timer/divider timing is not yet modeled.
 - Full CP0 register side effects, interrupt source timing and the EE event scheduler.
 
@@ -84,6 +91,6 @@ Still missing:
 
 ## Tests
 
-Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, TLB mappings and fault classes, REGIMM immediate traps, MMI table coverage, exceptions, interrupts, and COP1 accumulator/rounding/exception behavior. Seven source-derived differential suites plus the core test run under CTest in host CI.
+Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, BIOS ROM reads/writes and reset fetch, TLB mappings and fault classes, all 48 TLB slots, ASID switching, PageMask sizes, Random/Wired and all TLB commands, Count/Compare wrap and interrupt entry, ERET from ERL/EXL, REGIMM traps, MMI table coverage, and COP1 accumulator/rounding/exception behavior. Seven source-derived differential suites plus the core test run under CTest in host CI.
 
 The tests are not a complete ISA conformance suite. The next correctness step is to enable translated addressing for the normal guest path, extend TLB/CP0/FPU differential coverage, and add device-memory translation support.
