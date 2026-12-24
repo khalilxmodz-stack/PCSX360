@@ -1289,9 +1289,11 @@ void test_vu_vf_interlocks_and_dual_issue_bypass() {
     // A STATUS producer followed by FSEQ observes the retired value, not stale flags.
     vu1.reset();
     std::array<std::uint8_t, 16> status_program{};
-    store_le32(status_program, 0U, encode_lower(21U, 0U, 0U, 0U, 0x040U));
+    const std::uint32_t fsset_status = (21U << 25U) | 0x040U;
+    const std::uint32_t fseq_status = (20U << 25U) | (2U << 16U) | 0x040U;
+    store_le32(status_program, 0U, fsset_status);
     store_le32(status_program, 4U, 0U);
-    store_le32(status_program, 8U, encode_lower(20U, 2U, 0U, 0U, 0x040U));
+    store_le32(status_program, 8U, fseq_status);
     store_le32(status_program, 12U, 0U);
     check(vu1.load_micro_program(status_program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed,
