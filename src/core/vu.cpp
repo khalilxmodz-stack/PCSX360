@@ -1356,7 +1356,6 @@ VuStepStatus VectorUnit::step_micro() noexcept {
 
     if (!immediate_lower) {
         const std::uint32_t lower_op = (lower >> 25U) & 0x7FU;
-        const std::uint32_t fs = (lower >> 11U) & 31U;
         const std::uint32_t ft = (lower >> 16U) & 31U;
         const std::uint32_t sub = (lower >> 6U) & 31U;
         const std::uint32_t mask = (lower >> 21U) & 15U;
@@ -1368,7 +1367,7 @@ VuStepStatus VectorUnit::step_micro() noexcept {
                 (lower_op == 62U && sub >= 28U) ||
                 (lower_op == 63U && sub == 28U))
                 mark_vi_write(kRegP, 1U);
-            if ((lower_op == 60U && (sub == 16U || sub == 25U)) ||
+            if ((lower_op == 60U && (sub == 12U || sub == 16U || sub == 25U)) ||
                 (lower_op == 61U && (sub == 12U || sub == 15U || sub == 16U)))
                 mark_vf_write(ft, mask, 1U);
         } else if (lower_op == 0U) {
