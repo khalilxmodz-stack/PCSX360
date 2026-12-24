@@ -7,7 +7,6 @@ namespace pcsx360 {
 
 Ps2Memory::Ps2Memory(std::size_t bytes) : bytes_(bytes, 0) {}
 
-
 std::size_t Ps2Memory::size() const noexcept {
     return bytes_.size();
 }
@@ -20,7 +19,7 @@ bool Ps2Memory::load_bios(std::span<const std::uint8_t> image) {
 }
 
 bool Ps2Memory::load_bios_file(const char* path) {
-    if (path == nullptr || path[0] == '\\0')
+    if (path == nullptr || path[0] == '\0')
         return false;
 
     std::FILE* file = std::fopen(path, "rb");
