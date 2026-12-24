@@ -27,11 +27,15 @@ int main() {
         cpu.reset(0U);
         cpu.set_reg128(1U, {rs_low, rs_high});
         cpu.set_reg128(2U, {rt_low, rt_high});
-        (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, sub, outer));
+        const std::uint32_t instruction = encode_mmi(1U, 2U, 3U, sub, outer);
+        (void)memory.write32(0U, instruction);
 
         const pcsx360::EeStepStatus status = cpu.step(memory);
         const pcsx360::U128 result = cpu.reg128(3U);
         std::cout << std::dec << static_cast<unsigned int>(status) << ' '
+                  << std::hex << outer << ' ' << sub << ' ' << instruction << ' '
+                  << cpu.pc() << ' '
+                  << std::dec << static_cast<unsigned int>(cpu.last_exception()) << ' '
                   << std::hex << std::setw(16) << std::setfill('0') << result.lo << ' '
                   << std::setw(16) << result.hi << '\n';
     }
