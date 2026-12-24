@@ -465,22 +465,34 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
         }
         return true;
     }
-    case 48U: // IADD
-    case 49U: // ISUB
-    case 52U: // IAND
-    case 53U: // IOR
-        if (id == 0U) return true;
-        if (op == 48U) vi_[id] = static_cast<std::uint16_t>(vi_[is] + vi_[it]);
-        if (op == 49U) vi_[id] = static_cast<std::uint16_t>(vi_[is] - vi_[it]);
-        if (op == 52U) vi_[id] = static_cast<std::uint16_t>(vi_[is] & vi_[it]);
-        if (op == 53U) vi_[id] = static_cast<std::uint16_t>(vi_[is] | vi_[it]);
-        return true;
-    case 50U: // IADDI
-        if (it != 0U) {
+    case 60U: { // LowerOP secondary opcode table (PCSX2 VUmicro.cpp).
+        switch (instruction & 0x3FU) {
+        case 48U: // IADD vi_fd,vi_fs,vi_ft
+            if (id != 0U)
+                vi_[id] = static_cast<std::uint16_t>(vi_[is] + vi_[it]);
+            return true;
+        case 49U: // ISUB vi_fd,vi_fs,vi_ft
+            if (id != 0U)
+                vi_[id] = static_cast<std::uint16_t>(vi_[is] - vi_[it]);
+            return true;
+        case 50U: { // IADDI vi_ft,vi_fs,imm5
             const std::int32_t small = static_cast<std::int32_t>((instruction >> 6U) & 31U);
-            vi_[it] = static_cast<std::uint16_t>(vi_[is] + ((small & 16) ? small - 32 : small));
+            if (it != 0U)
+                vi_[it] = static_cast<std::uint16_t>(vi_[is] + ((small & 16) != 0 ? small - 32 : small));
+            return true;
         }
-        return true;
+        case 52U: // IAND vi_fd,vi_fs,vi_ft
+            if (id != 0U)
+                vi_[id] = static_cast<std::uint16_t>(vi_[is] & vi_[it]);
+            return true;
+        case 53U: // IOR vi_fd,vi_fs,vi_ft
+            if (id != 0U)
+                vi_[id] = static_cast<std::uint16_t>(vi_[is] | vi_[it]);
+            return true;
+        default:
+            return false;
+        }
+    }
     case 32U: // B: TPC was advanced by eight bytes before lower-op decode.
         branch_target_ = (micro_pc_ + static_cast<std::uint32_t>(sign_extend_11(instruction) * 8)) & program_mask();
         branch_delay_ = 2U;
