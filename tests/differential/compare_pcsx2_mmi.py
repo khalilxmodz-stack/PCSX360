@@ -184,7 +184,7 @@ def ref_result(name: str, rs_lo: int, rs_hi: int, rt_lo: int, rt_hi: int, sa: in
         return packed & MASK64, packed >> 64
 
     if name == "QFSRV":
-        shift = (sa & 0xFU) * 8
+        shift = (sa & 0xF) * 8
         joined = b | (a << 128)
         shifted = (joined >> shift) & MASK128
         return shifted & MASK64, shifted >> 64
