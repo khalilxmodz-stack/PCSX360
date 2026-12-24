@@ -214,23 +214,6 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
     const std::uint32_t ft = (instruction >> 16U) & 31U;
     const std::uint32_t fd = (instruction >> 6U) & 31U;
     const std::uint32_t mask = (instruction >> 21U) & 15U;
-    const auto operate = [&](float a, float b) -> float {
-        switch (op & 0x3FU) {
-        case 0U: case 1U: case 2U: case 3U: case 32U: case 34U: case 40U:
-            return a + b;
-        case 4U: case 5U: case 6U: case 7U: case 36U: case 38U: case 44U:
-            return a - b;
-        case 8U: case 9U: case 10U: case 11U: case 33U: case 35U: case 41U:
-            return vu_float(acc_.lane[&a - &a]) + a * b; // replaced below for MADD forms.
-        case 12U: case 13U: case 14U: case 15U: case 37U: case 39U: case 45U:
-            return a * b;
-        case 24U: case 25U: case 26U: case 27U: case 28U: case 30U: case 42U:
-            return a * b;
-        default:
-            return a + b;
-        }
-    };
-
     // The architectural register fields for the vector operations.
     if (op >= 48U && op <= 53U) {
         const std::uint32_t id = fd & 15U;
@@ -255,7 +238,7 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
 
     // Operations with scalar broadcast use the Ft lane, Q, or I according to the COP2 table.
     const bool broadcast = (op <= 39U && op != 40U) ||
-                           (op == 43U) || (op == 47U) || op == 29U || op == 31U;
+                           op == 29U || op == 31U;
     std::uint32_t scalar = 0U;
     if (broadcast) {
         if (op <= 27U) scalar = reg_lane(ft, op & 3U);
@@ -263,8 +246,6 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
             scalar = q_;
         else if (op == 29U || op == 30U || op == 31U || op == 34U || op == 35U ||
                  op == 38U || op == 39U)
-            scalar = vi_[kRegI];
-        else if (op == 43U || op == 47U)
             scalar = vi_[kRegI];
     }
 
@@ -290,7 +271,9 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
         if (fd == 0U) return true;
         for (std::uint32_t lane = 0; lane < 4U; ++lane) {
             if ((mask & (1U << lane)) == 0U) continue;
-            const std::uint32_t rhs = (op <= 23U) ? reg_lane(ft, lane) : scalar;
+            const std::uint32_t rhs = (op >= 16U && op <= 23U)
+                ? reg_lane(ft, op & 3U)
+                : ((op == 43U || op == 47U) ? reg_lane(ft, lane) : scalar);
             const std::uint32_t lhs = reg_lane(fs, lane);
             const bool is_max = (op >= 16U && op <= 19U) || op == 29U || op == 43U;
             vf_[fd].lane[lane] = is_max ? fp_max(lhs, rhs) : fp_min(lhs, rhs);
@@ -298,15 +281,12 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
         return true;
     }
 
-    const bool acc_destination = op == 12U || op == 13U || op == 14U || op == 15U ||
-        (op >= 8U && op <= 11U) ||
-        (op >= 33U && op <= 39U);
     const bool madd = op == 8U || op == 9U || op == 10U || op == 11U ||
         op == 33U || op == 35U || op == 41U;
     const bool msub = op == 12U || op == 13U || op == 14U || op == 15U ||
         op == 37U || op == 39U || op == 45U;
-    const std::uint32_t destination = acc_destination ? 0U : fd;
-    if (!acc_destination && destination == 0U)
+    const std::uint32_t destination = fd;
+    if (destination == 0U)
         return true;
 
     for (std::uint32_t lane = 0; lane < 4U; ++lane) {
@@ -323,11 +303,9 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
         else return false;
 
         const std::uint32_t value = normalized_result(result);
-        if (acc_destination) acc_.lane[lane] = value;
-        else vf_[destination].lane[lane] = value;
+        vf_[destination].lane[lane] = value;
     }
     update_status_mirror();
-    (void)operate;
     return true;
 }
 
