@@ -651,14 +651,16 @@ void test_bios_rom_mapping_and_boot() {
           cpu.last_exception() == pcsx360::EeExceptionCode::ReservedInstruction &&
           cpu.pc() == 0xBFC00380U,
           "BEV general exception redirects execution into the BIOS vector");
-    if (cpu.pc() != 0xBFC00384U || cpu.reg(2U) != 9U) {
-        std::cerr << "BIOS_DEBUG pc=0x" << std::hex << cpu.pc()
+    const auto bios_handler_step = cpu.step(memory);
+    if (bios_handler_step != pcsx360::EeStepStatus::Executed || cpu.reg(2U) != 9U) {
+        std::cerr << "BIOS_HANDLER_DEBUG step=" << static_cast<unsigned>(bios_handler_step)
+                  << " pc=0x" << std::hex << cpu.pc()
                   << " status=0x" << cpu.cp0(12U)
                   << " cause=0x" << cpu.cp0(13U)
                   << " epc=0x" << cpu.cp0(14U)
                   << " r2=0x" << cpu.reg(2U) << std::dec << '\\n';
     }
-    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(2U) == 9U,
+    check(bios_handler_step == pcsx360::EeStepStatus::Executed && cpu.reg(2U) == 9U,
           "EE fetches and executes an exception-vector instruction from BIOS ROM");
 
     // A TLB miss from the BIOS uses the bootstrap refill vector at BFC00200.
