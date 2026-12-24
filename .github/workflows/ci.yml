@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: pcsx360-${{ github.ref }}
-  cancel-in-progress: true
+  # Let the long-running Xbox PowerPC toolchain finish and populate its cache.
+  cancel-in-progress: false
 
 jobs:
   host-tests:
