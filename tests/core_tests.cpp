@@ -470,6 +470,23 @@ void test_pdiv_instructions_preserve_rd() {
     check_preserved(0x29U, 13U, "PDIVUW executes");
 }
 
+void test_jalr_uses_encoded_rd_field() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x20U);
+    cpu.set_reg(31U, 0xCAFEBABEULL);
+    (void)memory.write32(0U, encode_r(1U, 0U, 0U, 0x09U)); // jalr zero,r1
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, "JALR rd=zero executes");
+    check(cpu.reg(31U) == 0xCAFEBABEULL, "JALR rd=zero does not alias to ra");
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x20U);
+    (void)memory.write32(0U, encode_r(1U, 0U, 31U, 0x09U)); // jalr ra,r1
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, "JALR rd=31 executes");
+    check(cpu.reg(31U) == 8U, "JALR rd=31 writes the instruction-after-delay-slot address");
+}
+
 void test_cop0_registers_and_exceptions() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -543,6 +560,7 @@ int main() {
     test_mmi_halfword_accumulator_lane_order();
     test_mmi_div1_does_not_write_rd();
     test_pdiv_instructions_preserve_rd();
+    test_jalr_uses_encoded_rd_field();
     test_mmi_table_coverage_against_pcsx2_layout();
     test_mmi_semantics_and_lane_order();
     test_missing_r5900_integer_instructions();
