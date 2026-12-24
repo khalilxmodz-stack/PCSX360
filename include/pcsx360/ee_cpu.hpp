@@ -27,6 +27,9 @@ enum class EeStepStatus : std::uint8_t {
 
 enum class EeExceptionCode : std::uint8_t {
     Interrupt = 0,
+    TlbModification = 1,
+    TlbLoad = 2,
+    TlbStore = 3,
     AddressLoad = 4,
     AddressStore = 5,
     Syscall = 8,
@@ -68,6 +71,10 @@ public:
     [[nodiscard]] std::uint32_t cp0(std::size_t index) const noexcept;
     void set_interrupt_line(unsigned int line, bool asserted) noexcept;
     [[nodiscard]] bool interrupt_pending() const noexcept;
+    // Flat-memory mode keeps unit tests and the bootstrap harness simple.
+    // Enable this for guest execution to enforce EE TLB mappings for kuseg/sseg/kseg2.
+    void set_tlb_translation_enabled(bool enabled) noexcept;
+    [[nodiscard]] bool tlb_translation_enabled() const noexcept;
 
     [[nodiscard]] std::uint32_t fpr(std::size_t index) const noexcept;
     [[nodiscard]] std::uint32_t fcr31() const noexcept;
@@ -90,7 +97,14 @@ private:
     void write_reg32_sign_extended(std::uint32_t index, std::uint32_t value) noexcept;
     void write_reg128(std::uint32_t index, U128 value) noexcept;
     void raise_exception(EeExceptionCode code, std::uint32_t instruction_pc,
-                         bool in_delay_slot, std::uint32_t bad_address = 0) noexcept;
+                         bool in_delay_slot, std::uint32_t bad_address = 0,
+                         bool tlb_refill = false) noexcept;
+    void raise_translation_exception(EeExceptionCode code, std::uint32_t virtual_address,
+                                     std::uint32_t instruction_pc, bool in_delay_slot,
+                                     bool refill) noexcept;
+    [[nodiscard]] bool translate_address(std::uint32_t virtual_address, bool write,
+                                         std::uint32_t& physical_address,
+                                         EeExceptionCode& failure, bool& refill) const noexcept;
     void schedule_branch(std::uint32_t target) noexcept;
     void annul_delay_slot() noexcept;
     [[nodiscard]] bool coprocessor_usable(unsigned int coprocessor) const noexcept;
@@ -122,6 +136,7 @@ private:
     EeExceptionCode last_exception_{EeExceptionCode::ReservedInstruction};
     bool branch_delay_pending_{};
     bool halted_{};
+    bool tlb_translation_enabled_{};
 };
 
 } // namespace pcsx360
