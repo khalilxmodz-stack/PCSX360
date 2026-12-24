@@ -981,7 +981,7 @@ void test_vu_conversion_flags_and_full_micro_memory() {
     check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
           vu0.q() == 0U && (vu0.control(16U) & 0x830U) == 0U,
           "VU DIV by zero holds Q and D/I status until FDIV retirement");
-    store_le32(conversion_program, 0U, (63U << 25U) | (14U << 6U)); // WAITQ
+    store_le32(conversion_program, 0U, (63U << 25U) | (14U << 6U) | 63U); // WAITQ
     check(vu0.load_micro_program(conversion_program) &&
           vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
           vu0.q() == 0x7F7FFFFFU && (vu0.control(16U) & 0x830U) == 0x820U &&
@@ -1141,13 +1141,13 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
     std::array<std::uint8_t, 8> program{};
 
     vu1.set_vf(1U, {{0x40400000U, 0x40800000U, 0x41400000U, 0x3F800000U}});
-    const std::uint32_t esadd = (60U << 25U) | (28U << 6U) | (1U << 11U);
+    const std::uint32_t esadd = (60U << 25U) | (28U << 6U) | (1U << 11U) | 60U;
     store_le32(program, 0U, esadd);
     store_le32(program, 4U, 0U);
     check(vu1.load_micro_program(program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed && vu1.p() == 0U,
           "VU1 ESADD schedules P without publishing it before EFU latency");
-    const std::uint32_t waitp = (63U << 25U) | (30U << 6U);
+    const std::uint32_t waitp = (63U << 25U) | (30U << 6U) | 63U;
     store_le32(program, 0U, waitp);
     check(vu1.load_micro_program(program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
@@ -1155,19 +1155,19 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
           "VU1 WAITP stalls until the 11-cycle ESADD result is visible");
 
     const std::array<std::uint32_t, 13> efu_instructions{{
-        (60U << 25U) | (28U << 6U) | (1U << 11U),
-        (60U << 25U) | (29U << 6U) | (1U << 11U),
-        (60U << 25U) | (30U << 6U) | (1U << 11U),
-        (60U << 25U) | (31U << 6U) | (1U << 11U),
-        (61U << 25U) | (28U << 6U) | (1U << 11U),
-        (61U << 25U) | (29U << 6U) | (1U << 11U),
-        (61U << 25U) | (30U << 6U) | (1U << 11U),
-        (61U << 25U) | (31U << 6U) | (1U << 11U),
-        (62U << 25U) | (28U << 6U) | (1U << 11U),
-        (62U << 25U) | (29U << 6U) | (1U << 11U),
-        (62U << 25U) | (30U << 6U) | (1U << 11U),
-        (62U << 25U) | (31U << 6U) | (1U << 11U),
-        (63U << 25U) | (28U << 6U) | (1U << 11U)
+        (60U << 25U) | (28U << 6U) | (1U << 11U) | 60U,
+        (60U << 25U) | (29U << 6U) | (1U << 11U) | 60U,
+        (60U << 25U) | (30U << 6U) | (1U << 11U) | 60U,
+        (60U << 25U) | (31U << 6U) | (1U << 11U) | 60U,
+        (61U << 25U) | (28U << 6U) | (1U << 11U) | 61U,
+        (61U << 25U) | (29U << 6U) | (1U << 11U) | 61U,
+        (61U << 25U) | (30U << 6U) | (1U << 11U) | 61U,
+        (61U << 25U) | (31U << 6U) | (1U << 11U) | 61U,
+        (62U << 25U) | (28U << 6U) | (1U << 11U) | 62U,
+        (62U << 25U) | (29U << 6U) | (1U << 11U) | 62U,
+        (62U << 25U) | (30U << 6U) | (1U << 11U) | 62U,
+        (62U << 25U) | (31U << 6U) | (1U << 11U) | 62U,
+        (63U << 25U) | (28U << 6U) | (1U << 11U) | 63U
     }};
     for (const auto instruction : efu_instructions) {
         store_le32(program, 0U, instruction);
@@ -1177,7 +1177,7 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
     }
 
     vu1.set_vi(3U, 0x0123U);
-    const std::uint32_t xgkick = (60U << 25U) | (27U << 6U) | (3U << 11U);
+    const std::uint32_t xgkick = (60U << 25U) | (27U << 6U) | (3U << 11U) | 60U;
     store_le32(program, 0U, xgkick);
     check(vu1.load_micro_program(program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
@@ -1227,7 +1227,7 @@ void test_vu_vf_interlocks_and_dual_issue_bypass() {
     std::array<std::uint8_t, 16> program{};
     const std::uint32_t vadd = (15U << 21U) | (2U << 16U) |
                                (1U << 11U) | (3U << 6U) | 40U;
-    const std::uint32_t sq_fs3 = (1U << 25U) | (3U << 11U);
+    const std::uint32_t sq_fs3 = (1U << 25U) | (15U << 21U) | (3U << 11U);
     store_le32(program, 0U, 0U);
     store_le32(program, 4U, vadd);
     store_le32(program, 8U, sq_fs3);
@@ -1244,7 +1244,7 @@ void test_vu_vf_interlocks_and_dual_issue_bypass() {
 
     vu1.reset();
     std::array<std::uint8_t, 8> dual{};
-    const std::uint32_t sq = (1U << 25U) | (3U << 11U);
+    const std::uint32_t sq = (1U << 25U) | (15U << 21U) | (3U << 11U);
     store_le32(dual, 0U, sq);
     store_le32(dual, 4U, vadd);
     vu1.set_vf(1U, {{0x3F800000U, 0x40000000U, 0x40400000U, 0x40800000U}});
