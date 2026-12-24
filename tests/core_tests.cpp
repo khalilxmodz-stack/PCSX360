@@ -952,6 +952,55 @@ void test_guest_runner_continues_through_bios_exception_vector() {
           "BIOS exception handler executes after Reserved Instruction entry");
 }
 
+
+void test_sparse_mmio_aliases_and_early_gs_csr_stub() {
+    pcsx360::Ps2Memory memory(0x1000U);
+    check(memory.write32(0x10003C10U, 0x12345678U),
+          "EE MMIO accepts register writes outside main RAM");
+    std::uint32_t value = 0U;
+    check(memory.read32(0xB0003C10U, value) && value == 0x12345678U,
+          "EE MMIO register is visible through the KSEG1 alias");
+    check(memory.write16(0xB0003C12U, 0xABCDU) &&
+          memory.read32(0x10003C10U, value) && value == 0xABCD5678U,
+          "MMIO subword writes merge into the correct register lanes");
+
+    check(memory.write64(0xB2001000U, 0x200U),
+          "GS CSR reset write is accepted through KSEG1");
+    check(memory.read32(0x12001000U, value) && value == 0x00010200U,
+          "early BIOS sees GS CSR.SIGNAL asserted while other written bits are preserved");
+    check(memory.mmio_read_count() >= 3U && memory.mmio_write_count() == 3U &&
+          memory.mmio_registers_used() == 2U &&
+          memory.last_mmio_address() == 0x12001000U,
+          "MMIO access counters and last-address diagnostics are tracked");
+    check(!memory.read32(0x10010000U, value),
+          "addresses outside the initial EE MMIO aperture still fault");
+}
+
+void test_bios_mmio_polling_path() {
+    pcsx360::Ps2Memory memory;
+    std::array<std::uint8_t, 0x100> bios{};
+    store_le32(bios, 0x00U, encode_i(0x0FU, 0U, 8U, 0xB200U));       // LUI t0,B200
+    store_le32(bios, 0x04U, encode_i(0x0DU, 8U, 8U, 0x1000U));      // ORI t0,t0,1000
+    store_le32(bios, 0x08U, encode_i(0x09U, 0U, 9U, 0x0200U));      // ADDIU t1,zero,200
+    store_le32(bios, 0x0CU, encode_i(0x3FU, 8U, 9U, 0U));           // SD t1,0(t0)
+    store_le32(bios, 0x10U, encode_i(0x23U, 8U, 10U, 0U));           // LW t2,0(t0)
+    store_le32(bios, 0x14U, encode_r(0U, 10U, 10U, 0x02U, 16U));     // SRL t2,t2,16
+    store_le32(bios, 0x18U, encode_i(0x0CU, 10U, 10U, 0x00FFU));    // ANDI t2,t2,FF
+    store_le32(bios, 0x1CU, encode_i(0x09U, 0U, 11U, 1U));           // ADDIU t3,zero,1
+    store_le32(bios, 0x20U, encode_i(0x05U, 10U, 11U, 2U));          // BNE t2,t3,+2
+    store_le32(bios, 0x24U, 0U);                                     // Delay slot
+    store_le32(bios, 0x28U, encode_i(0x09U, 0U, 4U, 42U));           // ADDIU a0,zero,42
+    check(memory.load_bios(bios), "GS CSR polling BIOS stub is mapped");
+    pcsx360::EeCpu cpu;
+    cpu.reset_for_bios_boot();
+    const auto result = cpu.run_guest(memory, 11U);
+    check(result.instructions == 11U && result.exceptions == 0U &&
+          cpu.reg(4U) == 42U,
+          "BIOS leaves its GS CSR polling loop when the bring-up status stub signals ready");
+    check(memory.mmio_read_count() != 0U && memory.mmio_write_count() != 0U,
+          "BIOS guest execution records its GS MMIO traffic");
+}
+
 void test_bios_rom_mapping_and_boot() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x500> bios{};
@@ -1555,6 +1604,8 @@ int main() {
     test_vu_micro_branch_delay_and_immediate_issue();
     test_ee_bc2_condition_uses_vpu_status_bit();
     test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
+    test_sparse_mmio_aliases_and_early_gs_csr_stub();
+    test_bios_mmio_polling_path();
     test_bios_rom_mapping_and_boot();
     test_tlb_all_48_entries_and_register_commands();
     test_tlb_asid_switching_and_page_mask_sizes();

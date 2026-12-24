@@ -48,7 +48,7 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 - VU0/VU1 register and memory foundations, VU0 COP2 register transfers and macro VADD-family arithmetic, plus a shared dual-issue microprogram bring-up interpreter with separate 4 KiB VU0 and 16 KiB VU1 memories.
 - EE integration for QMFC2/QMTC2, CFC2/CTC2, LQC2/SQC2, and bounded BIOS execution that services exception vectors rather than stopping after the first instruction.
 - Exception entry with EPC, Cause.ExcCode, Cause.BD and BadVAddr handling.
-- A 32 MiB little-endian PS2 main-memory model plus a read-only BIOS ROM window at physical `0x1FC00000` (up to 4 MiB), including aligned 8/16/32/64/128-bit reads and low-29-bit physical aliases.
+- A 32 MiB little-endian PS2 main-memory model, read-only BIOS ROM window at physical `0x1FC00000`, and sparse bring-up MMIO apertures for early EE/GS register accesses. The initial GS CSR stub reports SIGNAL ready; it is not a GS implementation.
 - BIOS file loading from the Xbox 360 HDD/USB path, reset at `0xBFC00000`, enabled TLB translation, and KSEG0/KSEG1 direct aliases.
 - PS2 EE reset values for CP0 Status (`0x70400004`), Config (`0x440`), PRid (`0x2E20`), Random and Wired.
 - Expanded host tests plus source-derived PCSX2 differential tests for 58 scalar integer opcodes, branch/REGIMM forms, 21 memory instructions (1,008 vectors), all MMI table groups, randomized QFSRV shifts, seeded HI/LO accumulators, and dedicated COP0/COP1 suites.

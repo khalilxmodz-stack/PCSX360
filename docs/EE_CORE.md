@@ -47,6 +47,12 @@ Five source-derived differential suites are connected to CTest:
 
 The Python oracles are independently expressed from the pinned PCSX2 source and table layouts; they are **not** the PCSX2 desktop interpreter compiled and executed as a second binary. These suites provide reproducible source-derived differential coverage, not proof of full ISA conformance. Full memory-space/device behavior and complete COP0/COP1 timing still need additional differential coverage.
 
+## BIOS ROM, reset and early MMIO
+
+- The bus accepts sparse accesses in the EE hardware register window `0x10000000–0x1000FFFF` and GS privileged window `0x12000000–0x12001FFF`, including KSEG1 aliases.
+- Unknown sparse registers read as zero and writes are retained in a fixed-size register table for bring-up diagnostics. The GS CSR at `0x12001000` additionally reports SIGNAL bit 16 so the first BIOS CSR poll can advance. This is a startup stub, not accurate GS/DMAC behavior.
+- Host tests verify the BIOS's initial GS CSR write/read/poll sequence and the uncached MMIO aliases.
+
 ## BIOS ROM and reset
 
 - User BIOS images (up to 4 MiB) are loaded through `Ps2Memory::load_bios()` or `load_bios_file()` and mapped read-only at physical `0x1FC00000`.

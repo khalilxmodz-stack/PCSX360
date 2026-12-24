@@ -65,6 +65,11 @@ int main() {
                    static_cast<unsigned int>(cpu.cp0(pcsx360::EeCpu::kCp0Cause)),
                    static_cast<unsigned int>(cpu.cp0(pcsx360::EeCpu::kCp0Epc)),
                    static_cast<unsigned int>(cpu.cp0(pcsx360::EeCpu::kCp0BadVAddr)));
+    xsdk_log_write("MMIO reads: %u writes: %u registers: %u last: 0x%08X",
+                   static_cast<unsigned int>(memory.mmio_read_count()),
+                   static_cast<unsigned int>(memory.mmio_write_count()),
+                   static_cast<unsigned int>(memory.mmio_registers_used()),
+                   static_cast<unsigned int>(memory.last_mmio_address()));
     xsdk_log_write("VU0/VU1 micro engines initialized; VIF/DMA/GS/CDVD devices remain incomplete");
 
     return result.instructions != 0U ? 0 : 1;
