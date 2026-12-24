@@ -122,6 +122,7 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     tlb_.fill(TlbEntry{});
     fpr_.fill(0);
     fcr31_ = 0x01000001U;
+    sa_ = 0;
     // Enable the EE, FPU and VU coprocessor access bits for the initial kernel state.
     cp0_[kCp0Status] = kStatusCU0 | kStatusCU1 | kStatusCU2;
     cp0_[15] = 0x00002E20U; // Processor ID / revision (development placeholder).
