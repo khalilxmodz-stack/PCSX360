@@ -434,24 +434,59 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
     const std::uint32_t it = ft & 15U;
     const std::uint32_t id = fd & 15U;
     const std::int32_t imm = sign_extend_11(instruction);
+    const std::uint32_t fsf = (instruction >> 21U) & 3U;
+    const std::uint32_t ftf = (instruction >> 23U) & 3U;
+
+    const auto load_vector = [&](std::uint32_t reg, std::uint32_t address) {
+        if (reg == 0U) return;
+        for (std::uint32_t lane = 0; lane < 4U; ++lane) {
+            if ((mask & (1U << lane)) == 0U) continue;
+            std::uint32_t value = 0U;
+            (void)read_data32((address + lane * 4U) & data_mask(), value);
+            vf_[reg].lane[lane] = value;
+        }
+    };
+    const auto store_vector = [&](std::uint32_t reg, std::uint32_t address) {
+        for (std::uint32_t lane = 0; lane < 4U; ++lane) {
+            if ((mask & (1U << lane)) == 0U) continue;
+            (void)write_data32((address + lane * 4U) & data_mask(), vf_[reg].lane[lane]);
+        }
+    };
+    const auto indexed_address = [&](std::uint32_t index) {
+        return (static_cast<std::uint32_t>(vi_[index & 15U]) * 16U) & data_mask();
+    };
 
     switch (op) {
     case 0U: { // LQ
-        if (ft == 0U) return true;
-        const std::uint32_t address = (static_cast<std::uint32_t>(
-            static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[is])) + imm) * 16U) & data_mask();
-        for (std::uint32_t lane=0; lane<4U; ++lane) if ((mask & (1U<<lane)) != 0U) {
-            std::uint32_t value=0U;
-            for (unsigned b=0;b<4U;++b) value |= static_cast<std::uint32_t>(data_memory_[(address+lane*4U+b)&data_mask()])<<(b*8U);
-            vf_[ft].lane[lane]=value;
-        }
+        const std::uint32_t address =
+            (static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[is])) + imm) * 16U) & data_mask();
+        load_vector(ft, address);
         return true;
     }
     case 1U: { // SQ
-        const std::uint32_t address = (static_cast<std::uint32_t>(
-            static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[it])) + imm) * 16U) & data_mask();
-        for (std::uint32_t lane=0; lane<4U; ++lane) if ((mask & (1U<<lane)) != 0U)
-            for (unsigned b=0;b<4U;++b) data_memory_[(address+lane*4U+b)&data_mask()] = static_cast<std::uint8_t>(vf_[fs].lane[lane]>>(b*8U));
+        const std::uint32_t address =
+            (static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[it])) + imm) * 16U) & data_mask();
+        store_vector(fs, address);
+        return true;
+    }
+    case 4U: { // ILW: load selected 16-bit lanes into VI[It].
+        if (it == 0U) return true;
+        const std::uint32_t address =
+            (static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[is])) + imm) * 16U) & data_mask();
+        for (std::uint32_t lane = 0; lane < 4U; ++lane) {
+            if ((mask & (1U << lane)) == 0U) continue;
+            std::uint32_t word = 0U;
+            (void)read_data32((address + lane * 4U) & data_mask(), word);
+            vi_[it] = static_cast<std::uint16_t>(word);
+        }
+        return true;
+    }
+    case 5U: { // ISW: write VI[It] into the selected 16-bit lanes.
+        const std::uint32_t address =
+            (static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[is])) + imm) * 16U) & data_mask();
+        for (std::uint32_t lane = 0; lane < 4U; ++lane)
+            if ((mask & (1U << lane)) != 0U)
+                (void)write_data32((address + lane * 4U) & data_mask(), vi_[it] & 0xFFFFU);
         return true;
     }
     case 8U: // IADDIU
@@ -466,14 +501,14 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
         return true;
     }
     case 60U: { // LowerOP secondary opcode table (PCSX2 VUmicro.cpp).
-        switch (instruction & 0x3FU) {
+        const std::uint32_t function = instruction & 0x3FU;
+        const std::uint32_t t3 = (instruction >> 6U) & 31U;
+        switch (function) {
         case 48U: // IADD vi_fd,vi_fs,vi_ft
-            if (id != 0U)
-                vi_[id] = static_cast<std::uint16_t>(vi_[is] + vi_[it]);
+            if (id != 0U) vi_[id] = static_cast<std::uint16_t>(vi_[is] + vi_[it]);
             return true;
         case 49U: // ISUB vi_fd,vi_fs,vi_ft
-            if (id != 0U)
-                vi_[id] = static_cast<std::uint16_t>(vi_[is] - vi_[it]);
+            if (id != 0U) vi_[id] = static_cast<std::uint16_t>(vi_[is] - vi_[it]);
             return true;
         case 50U: { // IADDI vi_ft,vi_fs,imm5
             const std::int32_t small = static_cast<std::int32_t>((instruction >> 6U) & 31U);
@@ -482,13 +517,113 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             return true;
         }
         case 52U: // IAND vi_fd,vi_fs,vi_ft
-            if (id != 0U)
-                vi_[id] = static_cast<std::uint16_t>(vi_[is] & vi_[it]);
+            if (id != 0U) vi_[id] = static_cast<std::uint16_t>(vi_[is] & vi_[it]);
             return true;
         case 53U: // IOR vi_fd,vi_fs,vi_ft
-            if (id != 0U)
-                vi_[id] = static_cast<std::uint16_t>(vi_[is] | vi_[it]);
+            if (id != 0U) vi_[id] = static_cast<std::uint16_t>(vi_[is] | vi_[it]);
             return true;
+        case 60U: // T3_00 table
+            switch (t3) {
+            case 12U: // MOVE VFt,VFs
+                if (ft != 0U)
+                    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                        if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = reg_lane(fs, lane);
+                return true;
+            case 13U: // LQI VFt,(VI[Is])++
+                load_vector(ft, indexed_address(is));
+                if (is != 0U) vi_[is] = static_cast<std::uint16_t>(vi_[is] + 1U);
+                return true;
+            case 14U: { // DIV Q,VF[Fs][Fsf]/VF[Ft][Ftf]
+                const float numerator = vu_float(reg_lane(fs, fsf));
+                const float denominator = vu_float(reg_lane(ft, ftf));
+                q_ = normalized_result(denominator == 0.0F
+                    ? std::copysign(std::numeric_limits<float>::max(), numerator)
+                    : numerator / denominator);
+                vi_[kRegQ] = q_;
+                return true;
+            }
+            case 15U: // MTIR VI[It],VF[Fs][Fsf]
+                if (it != 0U) vi_[it] = static_cast<std::uint16_t>(reg_lane(fs, fsf));
+                return true;
+            default:
+                return false;
+            }
+        case 61U: // T3_01 table
+            switch (t3) {
+            case 12U: { // MR32 VFt,VFs
+                if (ft != 0U) {
+                    const VuVector source = vf_[fs];
+                    constexpr std::uint32_t rotate[4] = {1U, 2U, 3U, 0U};
+                    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                        if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = source.lane[rotate[lane]];
+                }
+                return true;
+            }
+            case 13U: // SQI (VI[It])++,VF[Fs]
+                store_vector(fs, indexed_address(it));
+                if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vi_[it] + 1U);
+                return true;
+            case 14U: // SQRT Q,VF[Fs][Fsf]
+                q_ = normalized_result(std::sqrt(std::max(0.0F, vu_float(reg_lane(fs, fsf)))));
+                vi_[kRegQ] = q_;
+                return true;
+            case 15U: // MFIR VFt,VI[Is]
+                if (ft != 0U) {
+                    const std::uint32_t value = static_cast<std::uint32_t>(
+                        static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[is])));
+                    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                        if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = value;
+                }
+                return true;
+            default:
+                return false;
+            }
+        case 62U: // T3_10 table
+            switch (t3) {
+            case 13U: // LQD --VI[Is],VF[Ft]
+                if (is != 0U) vi_[is] = static_cast<std::uint16_t>(vi_[is] - 1U);
+                load_vector(ft, indexed_address(is));
+                return true;
+            case 14U: { // RSQRT Q,VF[Fs][Fsf]/sqrt(VF[Ft][Ftf])
+                const float numerator = vu_float(reg_lane(fs, fsf));
+                const float denominator = std::sqrt(std::max(0.0F, vu_float(reg_lane(ft, ftf))));
+                q_ = normalized_result(denominator == 0.0F
+                    ? std::copysign(std::numeric_limits<float>::max(), numerator)
+                    : numerator / denominator);
+                vi_[kRegQ] = q_;
+                return true;
+            }
+            case 15U: { // ILWR VI[It],(VI[Is])
+                if (it == 0U) return true;
+                const std::uint32_t address = indexed_address(is);
+                for (std::uint32_t lane = 0; lane < 4U; ++lane) {
+                    if ((mask & (1U << lane)) == 0U) continue;
+                    std::uint32_t word = 0U;
+                    (void)read_data32((address + lane * 4U) & data_mask(), word);
+                    vi_[it] = static_cast<std::uint16_t>(word);
+                }
+                return true;
+            }
+            default:
+                return false;
+            }
+        case 63U: // T3_11 table
+            switch (t3) {
+            case 13U: // SQD --VI[It],VF[Fs]
+                if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vi_[it] - 1U);
+                store_vector(fs, indexed_address(it));
+                return true;
+            case 14U: // WAITQ -- synchronous bring-up Q path has no pending latency.
+            case 30U: // WAITP -- synchronous bring-up P path has no pending latency.
+                return true;
+            case 15U: // ISWR (VI[It]),VI[It]
+                for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                    if ((mask & (1U << lane)) != 0U)
+                        (void)write_data32((indexed_address(is) + lane * 4U) & data_mask(), vi_[it] & 0xFFFFU);
+                return true;
+            default:
+                return false;
+            }
         default:
             return false;
         }
