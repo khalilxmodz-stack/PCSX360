@@ -56,6 +56,19 @@ else()
                         $<TARGET_FILE:pcsx360_mmi_accumulator_probe>
                         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2
             )
+
+            add_executable(pcsx360_ee_scalar_probe
+                tests/differential/ee_scalar_probe.cpp
+            )
+            target_link_libraries(pcsx360_ee_scalar_probe PRIVATE pcsx360_core)
+            target_compile_options(pcsx360_ee_scalar_probe PRIVATE -Wall -Wextra -Wpedantic)
+            add_test(
+                NAME pcsx360-r5900-scalar-pcsx2-differential
+                COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/differential/compare_pcsx2_ee_scalar.py
+                        $<TARGET_FILE:pcsx360_ee_scalar_probe>
+                        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2
+            )
         endif()
     endif()
 endif()
