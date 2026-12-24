@@ -2,6 +2,8 @@ name: PCSX360 CI
 
 on:
   push:
+    branches: [main, 'work/**']
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
