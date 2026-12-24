@@ -34,7 +34,7 @@ OPERATIONS = {
     "MMI1": [
         "PABSW", "PCEQW", "PMINW", "PADSBH", "PABSH", "PCEQH",
         "PMINH", "PCEQB", "PADDUW", "PSUBUW", "PEXTUW",
-        "PADDUH", "PSUBUH", "PEXTUH", "PADDUB", "PSUBUB", "PEXTUB",
+        "PADDUH", "PSUBUH", "PEXTUH", "PADDUB", "PSUBUB", "PEXTUB", "QFSRV",
     ],
     "MMI2": [
         "PSLLVW", "PSRLVW", "PMULTW", "PCPYLD", "PINTH", "PAND", "PXOR",
@@ -91,7 +91,7 @@ def clamp(value: int, bits: int) -> int:
     return max(-(1 << (bits - 1)), min((1 << (bits - 1)) - 1, value))
 
 
-def ref_result(name: str, rs_lo: int, rs_hi: int, rt_lo: int, rt_hi: int) -> tuple[int, int]:
+def ref_result(name: str, rs_lo: int, rs_hi: int, rt_lo: int, rt_hi: int, sa: int = 0) -> tuple[int, int]:
     a = (rs_lo & MASK64) | ((rs_hi & MASK64) << 64)
     b = (rt_lo & MASK64) | ((rt_hi & MASK64) << 64)
     aw = unpack(a, 32, 4)
@@ -183,7 +183,12 @@ def ref_result(name: str, rs_lo: int, rs_hi: int, rt_lo: int, rt_hi: int) -> tup
         packed = pack(out, 8)
         return packed & MASK64, packed >> 64
 
-    if name == "PEXT LW" or name == "PEXT LW".replace(" ", ""):
+    if name == "QFSRV":
+        shift = (sa & 0xFU) * 8
+        joined = b | (a << 128)
+        shifted = (joined >> shift) & MASK128
+        return shifted & MASK64, shifted >> 64
+    elif name == "PEXT LW" or name == "PEXT LW".replace(" ", ""):
         out = [bw[0], aw[0], bw[1], aw[1]]
     elif name == "PPACW":
         out = [bw[0], bw[2], aw[0], aw[2]]
@@ -345,9 +350,10 @@ def main() -> int:
     inputs = []
     expected = []
     for outer, sub, name in cases:
-        for rs_lo, rs_hi, rt_lo, rt_hi in make_vectors(48, rng):
-            inputs.append(f"{outer:x} {sub:x} {rs_lo:x} {rs_hi:x} {rt_lo:x} {rt_hi:x}")
-            expected.append((name, ref_result(name, rs_lo, rs_hi, rt_lo, rt_hi)))
+        for vector_index, (rs_lo, rs_hi, rt_lo, rt_hi) in enumerate(make_vectors(48, rng)):
+            sa = rng.randrange(16) if name == "QFSRV" else 0
+            inputs.append(f"{outer:x} {sub:x} {rs_lo:x} {rs_hi:x} {rt_lo:x} {rt_hi:x} {sa:x}")
+            expected.append((name, ref_result(name, rs_lo, rs_hi, rt_lo, rt_hi, sa)))
 
     completed = subprocess.run(
         [str(probe)],
