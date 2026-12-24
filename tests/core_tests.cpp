@@ -684,6 +684,56 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
 
 
 
+
+void test_vu_micro_halfword_memory_and_decrement_addressing() {
+    pcsx360::VectorUnit vu(false);
+    vu.set_vi(1U, 2U);
+    vu.set_vi(5U, 0x1357U);
+    (void)vu.write_data32(0x30U, 0xABCDEF12U);
+    (void)vu.write_data32(0x34U, 0x87654321U);
+    std::array<std::uint8_t, 16> integer_program{};
+    const std::uint32_t ilw = (4U << 25U) | (4U << 16U) | (1U << 11U) |
+                              (1U << 21U) | 1U; // ILW VI4,1( VI1 ), X lane
+    const std::uint32_t isw = (5U << 25U) | (5U << 16U) | (1U << 11U) |
+                              (2U << 21U) | 1U; // ISW VI5,1( VI1 ), X lane
+    store_le32(integer_program, 0U, ilw);
+    store_le32(integer_program, 4U, 0U);
+    store_le32(integer_program, 8U, isw);
+    store_le32(integer_program, 12U, 0U);
+    check(vu.load_micro_program(integer_program), "VU ILW/ISW microprogram loads");
+    (void)vu.step_micro();
+    (void)vu.step_micro();
+    std::uint32_t stored_halfword = 0U;
+    check(vu.vi(4U) == 0xEF12U,
+          "ILW reads the selected low halfword from the VU data memory");
+    check(vu.read_data32(0x34U, stored_halfword) && stored_halfword == 0x1357U,
+          "ISW writes the selected VI halfword and clears the upper halfword");
+
+    vu.reset();
+    const pcsx360::VuVector data{{0x3F800000U, 0x40000000U, 0x40400000U, 0x40800000U}};
+    (void)vu.write_data128(0x30U, data);
+    vu.set_vi(1U, 4U);
+    vu.set_vi(2U, 5U);
+    std::array<std::uint8_t, 16> decrement_program{};
+    const std::uint32_t lqd = (60U << 25U) | 62U | (13U << 6U) |
+                              (3U << 16U) | (1U << 11U) | (15U << 21U);
+    const std::uint32_t sqd = (60U << 25U) | 63U | (13U << 6U) |
+                              (2U << 16U) | (3U << 11U) | (15U << 21U);
+    store_le32(decrement_program, 0U, lqd);
+    store_le32(decrement_program, 4U, 0U);
+    store_le32(decrement_program, 8U, sqd);
+    store_le32(decrement_program, 12U, 0U);
+    check(vu.load_micro_program(decrement_program), "VU LQD/SQD microprogram loads");
+    (void)vu.step_micro();
+    (void)vu.step_micro();
+    pcsx360::VuVector stored_vector{};
+    check(vu.vi(1U) == 3U && vu.vf(3U).lane == data.lane,
+          "LQD decrements the VI address before loading the vector");
+    check(vu.vi(2U) == 4U && vu.read_data128(0x40U, stored_vector) &&
+          stored_vector.lane == data.lane,
+          "SQD decrements its VI address before storing the vector");
+}
+
 void test_vu_micro_transfer_and_indexed_data_ops() {
     pcsx360::VectorUnit vu(false);
     const pcsx360::VuVector source{{0x3F800000U, 0x40000000U, 0xABCD1234U, 0x40800000U}};
@@ -1473,6 +1523,7 @@ int main() {
     test_vu_macro_and_micro_execution();
     test_vu_micro_lowerop_integer_decode();
     test_vu_micro_transfer_and_indexed_data_ops();
+    test_vu_micro_halfword_memory_and_decrement_addressing();
     test_vu_micro_branch_delay_and_immediate_issue();
     test_ee_bc2_condition_uses_vpu_status_bit();
     test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
