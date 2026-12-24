@@ -1165,32 +1165,228 @@ VuStepStatus VectorUnit::step_micro() noexcept {
     std::uint32_t upper = 0U;
     if (!read_micro32(pc, lower) || !read_micro32(pc + 4U, upper))
         return VuStepStatus::ProgramFault;
+
+    const bool immediate_lower = (upper & 0x80000000U) != 0U;
+    const std::uint32_t upper_op = upper & 0x3FU;
+    const std::uint32_t upper_fs = (upper >> 11U) & 31U;
+    const std::uint32_t upper_ft = (upper >> 16U) & 31U;
+    const std::uint32_t upper_fd = (upper >> 6U) & 31U;
+    const std::uint32_t upper_mask = (upper >> 21U) & 15U;
+
+    // Read-after-write interlocks are resolved before issuing either half.
+    if (upper_op < 48U && upper_mask != 0U) {
+        wait_for_vf_read(upper_fs, upper_mask);
+        wait_for_vf_read(upper_ft, upper_mask);
+    } else if (upper_op >= 60U) {
+        const std::uint32_t sub = (upper >> 6U) & 31U;
+        const std::uint32_t bank = upper_op - 60U;
+        if (sub == 4U || sub == 5U || (sub == 7U && bank == 1U)) {
+            wait_for_vf_read(upper_fs, upper_mask);
+        } else if (sub == 7U && bank == 3U) {
+            wait_for_vf_read(upper_fs, 0x07U);
+            wait_for_vf_read(upper_ft, 0x08U);
+            wait_for_vi_read(kRegClip);
+        }
+    }
+
+    const auto lower_reads_vf = [](std::uint32_t instruction, std::uint32_t reg) {
+        const std::uint32_t op = (instruction >> 25U) & 0x7FU;
+        const std::uint32_t fs = (instruction >> 11U) & 31U;
+        const std::uint32_t ft = (instruction >> 16U) & 31U;
+        const std::uint32_t sub = (instruction >> 6U) & 31U;
+        if (op == 1U) return fs == reg; // SQ
+        if (op < 60U) return false;
+        if ((sub == 12U) || (op == 61U && sub == 13U))
+            return fs == reg;
+        if (sub == 14U) {
+            if (op == 60U || op == 62U) return fs == reg || ft == reg;
+            if (op == 61U) return ft == reg;
+        }
+        if (sub == 15U && op == 60U) return fs == reg; // MTIR
+        if (sub == 16U && (op == 62U || op == 63U)) return fs == reg; // RINIT/RXOR
+        if (sub >= 28U && sub <= 31U) return fs == reg; // EFU
+        return false;
+    };
+
+    if (!immediate_lower) {
+        const std::uint32_t lower_op = (lower >> 25U) & 0x7FU;
+        const std::uint32_t fs = (lower >> 11U) & 31U;
+        const std::uint32_t ft = (lower >> 16U) & 31U;
+        const std::uint32_t sub = (lower >> 6U) & 31U;
+        const std::uint32_t is = fs & 15U;
+        const std::uint32_t it = ft & 15U;
+        switch (lower_op) {
+        case 1U:
+            wait_for_vf_read(fs);
+            wait_for_vi_read(it);
+            break;
+        case 16U: case 18U: case 19U: case 28U:
+            wait_for_vi_read(kRegClip);
+            break;
+        case 20U: case 22U: case 23U:
+            wait_for_vi_read(kRegStatus);
+            break;
+        case 24U: case 26U: case 27U:
+            wait_for_vi_read(kRegMac);
+            wait_for_vi_read(is);
+            break;
+        case 60U: case 61U: case 62U: case 63U:
+            if (sub == 12U)
+                wait_for_vf_read(fs);
+            else if (sub == 13U) {
+                if (lower_op == 61U) wait_for_vf_read(fs);
+                if (lower_op == 61U || lower_op == 62U || lower_op == 63U)
+                    wait_for_vi_read(lower_op == 61U ? it : is);
+            } else if (sub == 14U) {
+                if (lower_op == 60U || lower_op == 62U) {
+                    wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+                    wait_for_vf_read(ft, 1U << ((lower >> 23U) & 3U));
+                } else if (lower_op == 61U) {
+                    wait_for_vf_read(ft, 1U << ((lower >> 23U) & 3U));
+                }
+            } else if (sub == 15U && lower_op == 60U) {
+                wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+            } else if (sub == 16U && (lower_op == 62U || lower_op == 63U)) {
+                wait_for_vf_read(fs, 1U << ((lower >> 21U) & 3U));
+            } else if (sub == 25U && lower_op == 60U) {
+                wait_for_p();
+            } else if (sub == 27U && lower_op == 60U) {
+                wait_for_vi_read(is);
+            } else if (sub >= 28U && sub <= 31U) {
+                wait_for_vf_read(fs);
+            }
+            break;
+        case 36U: case 37U:
+            wait_for_vi_read(is);
+            break;
+        case 40U: case 41U: case 44U: case 45U: case 46U: case 47U:
+            wait_for_vi_read(is);
+            if (lower_op == 40U || lower_op == 41U) wait_for_vi_read(it);
+            break;
+        case 48U: case 49U: case 50U: case 52U: case 53U:
+            wait_for_vi_read(is);
+            if (lower_op == 48U || lower_op == 49U || lower_op == 52U || lower_op == 53U)
+                wait_for_vi_read(it);
+            break;
+        default:
+            break;
+        }
+    }
+
     micro_pc_ = (pc + 8U) & program_mask();
     ++micro_cycles_;
+    retire_pipelines();
+    m_flag_pending_ = false;
 
     if ((upper & 0x40000000U) != 0U)
         end_delay_ = 2U;
 
-    const bool immediate_lower = (upper & 0x80000000U) != 0U;
+    // M yields VU0 execution without ending the microprogram. D/T trigger
+    // their independent interrupt classes only when enabled in FBRST.
+    if (!vu1_ && (upper & 0x20000000U) != 0U)
+        m_flag_pending_ = true;
+    const std::uint32_t fbrst = vi_[kRegFbrst];
+    if ((upper & 0x10000000U) != 0U) {
+        const std::uint32_t enable = vu1_ ? 0x0400U : 0x0004U;
+        if ((fbrst & enable) != 0U) {
+            vi_[kRegVpuStat] |= vu1_ ? 0x0200U : 0x0002U;
+            end_delay_ = 1U;
+        }
+    }
+    if ((upper & 0x08000000U) != 0U) {
+        const std::uint32_t enable = vu1_ ? 0x0800U : 0x0008U;
+        if ((fbrst & enable) != 0U) {
+            vi_[kRegVpuStat] |= vu1_ ? 0x0400U : 0x0004U;
+            end_delay_ = 1U;
+        }
+    }
+
+    bool upper_writes_vf = false;
+    std::uint32_t upper_dest = 0U;
+    if (upper_op < 48U && upper_mask != 0U) {
+        upper_writes_vf = upper_fd != 0U;
+        upper_dest = upper_fd;
+    } else if (upper_op >= 60U) {
+        const std::uint32_t sub = (upper >> 6U) & 31U;
+        const std::uint32_t bank = upper_op - 60U;
+        upper_writes_vf = upper_ft != 0U &&
+            (sub == 4U || sub == 5U || (sub == 7U && bank == 1U));
+        upper_dest = upper_ft;
+    }
+
+    const bool lower_reads_upper_dest =
+        !immediate_lower && upper_writes_vf && lower_reads_vf(lower, upper_dest);
+    VuVector old_upper_dest{};
+    if (lower_reads_upper_dest)
+        old_upper_dest = vf_[upper_dest];
+
     const bool upper_ok = execute_upper(upper);
+    VuVector upper_result{};
+    if (upper_writes_vf)
+        upper_result = vf_[upper_dest];
+    if (lower_reads_upper_dest)
+        vf_[upper_dest] = old_upper_dest;
+
     bool lower_ok = true;
     if (immediate_lower)
-        vi_[kRegI] = lower; // I-bit: the lower word is the 32-bit immediate, not an opcode.
+        vi_[kRegI] = lower;
     else
         lower_ok = execute_lower(lower);
+
+    if (lower_reads_upper_dest)
+        vf_[upper_dest] = upper_result;
     if (!upper_ok || !lower_ok)
         return VuStepStatus::UnsupportedOpcode;
+
+    // The upper FMAC writes become readable after four cycles. Flag-register
+    // dependencies use the same commit window as the corresponding FMAC.
+    if (upper_op < 48U && upper_mask != 0U) {
+        if (upper_fd != 0U)
+            mark_vf_write(upper_fd, upper_mask, 4U);
+        mark_vi_write(kRegMac, 4U);
+        mark_vi_write(kRegStatus, 4U);
+    } else if (upper_op >= 60U) {
+        const std::uint32_t sub = (upper >> 6U) & 31U;
+        const std::uint32_t bank = upper_op - 60U;
+        if (upper_writes_vf)
+            mark_vf_write(upper_dest, upper_mask, 4U);
+        if (sub == 7U && bank == 3U)
+            mark_vi_write(kRegClip, 4U);
+    }
+
+    if (!immediate_lower) {
+        const std::uint32_t lower_op = (lower >> 25U) & 0x7FU;
+        const std::uint32_t fs = (lower >> 11U) & 31U;
+        const std::uint32_t ft = (lower >> 16U) & 31U;
+        const std::uint32_t sub = (lower >> 6U) & 31U;
+        const std::uint32_t mask = (lower >> 21U) & 15U;
+        if (lower_op == 21U) mark_vi_write(kRegStatus, 4U); // FSSET.
+        if (lower_op == 17U) mark_vi_write(kRegClip, 4U); // FCSET.
+        if (lower_op >= 60U) {
+            if ((lower_op == 60U && sub >= 28U) ||
+                (lower_op == 61U && sub >= 28U) ||
+                (lower_op == 62U && sub >= 28U) ||
+                (lower_op == 63U && sub == 28U))
+                mark_vi_write(kRegP, 1U);
+            if ((lower_op == 60U && (sub == 16U || sub == 25U)) ||
+                (lower_op == 61U && (sub == 12U || sub == 15U || sub == 16U)))
+                mark_vf_write(ft, mask, 1U);
+        } else if (lower_op == 0U) {
+            mark_vf_write(ft, mask, 1U);
+        }
+    }
 
     if (branch_delay_ > 0U && --branch_delay_ == 0U) {
         micro_pc_ = branch_target_ & program_mask() & ~7U;
         if (delayed_branch_pending_) {
             branch_target_ = delayed_branch_target_;
-            branch_delay_ = 1U; // Execute the first target instruction as the queued branch delay slot.
+            branch_delay_ = 1U;
             delayed_branch_pending_ = false;
         }
     }
 
     if (end_delay_ > 0U && --end_delay_ == 0U) {
+        flush_pipelines();
         micro_running_ = false;
         vi_[kRegVpuStat] &= ~1U;
         update_control_pc();
@@ -1200,7 +1396,6 @@ VuStepStatus VectorUnit::step_micro() noexcept {
     update_control_pc();
     return VuStepStatus::Executed;
 }
-
 std::size_t VectorUnit::run_micro(std::size_t instruction_budget) noexcept {
     std::size_t executed = 0U;
     while (executed < instruction_budget && micro_running_) {
@@ -1208,6 +1403,8 @@ std::size_t VectorUnit::run_micro(std::size_t instruction_budget) noexcept {
         if (status == VuStepStatus::Executed || status == VuStepStatus::Ended)
             ++executed;
         else
+            break;
+        if (m_flag_pending_)
             break;
     }
     return executed;
