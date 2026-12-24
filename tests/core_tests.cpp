@@ -522,6 +522,26 @@ void test_ee_tlb_translation_and_fault_classes() {
           "odd virtual page selects EntryLo1 and translates PFN plus page offset");
     check(cpu.tlb_translation_enabled(), "EE TLB translation can be enabled for guest execution");
 
+    // 16 KiB pages exercise PageMask pair matching and PFN alignment.
+    cpu.reset(0x80000000U);
+    cpu.set_tlb_translation_enabled(true);
+    cpu.set_reg(1U, 0x6000U); // PageMask
+    cpu.set_reg(2U, 0x0040005AU); // EntryHi / ASID 0x5A
+    cpu.set_reg(3U, (5U << 6U) | 6U); // PFN 5, V and D, non-global
+    cpu.set_reg(4U, (9U << 6U) | 6U); // PFN 9, V and D, non-global
+    cpu.set_reg(6U, 0x00400000U);
+    (void)memory.write32(0U, encode_cop0(4U, 1U, 5U));  // PageMask
+    (void)memory.write32(4U, encode_cop0(4U, 2U, 10U)); // EntryHi
+    (void)memory.write32(8U, encode_cop0(4U, 3U, 2U));  // EntryLo0
+    (void)memory.write32(12U, encode_cop0(4U, 4U, 3U)); // EntryLo1
+    (void)memory.write32(16U, 0x42000002U); // TLBWI
+    (void)memory.write32(20U, encode_i(0x23U, 6U, 7U, 0x2344U));
+    (void)memory.write32(0x6344U, 0x76543210U);
+    const auto large_page = cpu.run(memory, 6U);
+    check(large_page.status == pcsx360::EeStepStatus::Executed &&
+          cpu.reg(7U) == 0x76543210U,
+          "TLB PageMask maps 16 KiB pages and aligns the physical PFN");
+
     cpu.reset(0x80000000U);
     cpu.set_tlb_translation_enabled(true);
     cpu.set_reg(1U, 0x00800000U);
