@@ -34,6 +34,8 @@ public:
 
     void reset() noexcept;
     [[nodiscard]] bool is_vu1() const noexcept { return vu1_; }
+    void set_vif_top(std::uint16_t value) noexcept { vif_top_ = value; }
+    void set_vif_itop(std::uint16_t value) noexcept { vif_itop_ = value; }
     [[nodiscard]] std::size_t data_memory_size() const noexcept;
     [[nodiscard]] std::size_t program_memory_size() const noexcept;
 
@@ -90,6 +92,8 @@ private:
     VuVector acc_{};
     std::uint32_t q_{};
     std::uint32_t p_{};
+    std::uint16_t vif_top_{};
+    std::uint16_t vif_itop_{};
     std::uint32_t mac_flags_{};
     std::uint32_t status_flags_{};
     std::uint32_t clip_flags_{};

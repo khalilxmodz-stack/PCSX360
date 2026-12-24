@@ -75,6 +75,8 @@ void VectorUnit::reset() noexcept {
     acc_ = {};
     q_ = 0U;
     p_ = 0U;
+    vif_top_ = 0U;
+    vif_itop_ = 0U;
     mac_flags_ = 0U;
     status_flags_ = 0U;
     clip_flags_ = 0U;
@@ -600,6 +602,75 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
     };
 
     switch (op) {
+    case 16U: { // FCEQ: VI[1] = (CLIP == immediate).
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        vi_[1] = ((clip_flags_ & 0x00FFFFFFU) == immediate) ? 1U : 0U;
+        return true;
+    }
+    case 17U: { // FCSET
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        clip_flags_ = immediate & 0x00FFFFFFU;
+        vi_[kRegClip] = clip_flags_;
+        return true;
+    }
+    case 18U: { // FCAND
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        vi_[1] = ((clip_flags_ & immediate) != 0U) ? 1U : 0U;
+        return true;
+    }
+    case 19U: { // FCOR
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        vi_[1] = (((clip_flags_ | immediate) & 0x00FFFFFFU) == 0x00FFFFFFU) ? 1U : 0U;
+        return true;
+    }
+    case 20U: { // FSEQ
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        if (it != 0U)
+            vi_[it] = ((status_flags_ & 0x0FFFU) == immediate) ? 1U : 0U;
+        return true;
+    }
+    case 21U: { // FSSET
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        status_flags_ = (immediate & 0x0FC0U) | (status_flags_ & 0x003FU);
+        update_status_mirror();
+        return true;
+    }
+    case 22U: { // FSAND
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        if (it != 0U)
+            vi_[it] = static_cast<std::uint16_t>((status_flags_ & 0x0FFFU) & immediate);
+        return true;
+    }
+    case 23U: { // FSOR
+        const std::uint32_t immediate = (((instruction >> 21U) & 1U) << 11U) |
+                                        (instruction & 0x07FFU);
+        if (it != 0U)
+            vi_[it] = static_cast<std::uint16_t>((status_flags_ & 0x0FFFU) | immediate);
+        return true;
+    }
+    case 24U: // FMEQ
+        if (it != 0U)
+            vi_[it] = ((mac_flags_ & 0xFFFFU) == vi_[is]) ? 1U : 0U;
+        return true;
+    case 26U: // FMAND
+        if (it != 0U)
+            vi_[it] = static_cast<std::uint16_t>(vi_[is] & (mac_flags_ & 0xFFFFU));
+        return true;
+    case 27U: // FMOR
+        if (it != 0U)
+            vi_[it] = static_cast<std::uint16_t>((mac_flags_ & 0xFFFFU) | vi_[is]);
+        return true;
+    case 28U: // FCGET
+        if (it != 0U)
+            vi_[it] = static_cast<std::uint16_t>(clip_flags_ & 0x0FFFU);
+        return true;
     case 0U: { // LQ
         const std::uint32_t address =
             (static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(vi_[is])) + imm) * 16U) & data_mask();
@@ -696,6 +767,24 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             case 15U: // MTIR VI[It],VF[Fs][Fsf]
                 if (it != 0U) vi_[it] = static_cast<std::uint16_t>(reg_lane(fs, fsf));
                 return true;
+            case 16U: // RNEXT: advance 23-bit LFSR and copy R to selected VF lanes.
+                vi_[kRegR] <<= 1U;
+                vi_[kRegR] ^= ((vi_[kRegR] >> 5U) & 1U) ^ ((vi_[kRegR] >> 23U) & 1U);
+                vi_[kRegR] = (vi_[kRegR] & 0x007FFFFFU) | 0x3F800000U;
+                if (ft != 0U)
+                    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                        if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = vi_[kRegR];
+                return true;
+            case 25U: // MFP: copy scalar P to selected VF lanes.
+                if (ft != 0U)
+                    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                        if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = p_;
+                return true;
+            case 26U: // XTOP
+                if (it != 0U) vi_[it] = vif_top_;
+                return true;
+            case 27U: // XGKICK requires the GIF path and remains unsupported.
+                return false;
             default:
                 return false;
             }
@@ -732,6 +821,14 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                     for (std::uint32_t lane = 0; lane < 4U; ++lane)
                         if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = value;
                 }
+                return true;
+            case 16U: // RGET
+                if (ft != 0U)
+                    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                        if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = vi_[kRegR];
+                return true;
+            case 26U: // XITOP
+                if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vif_itop_ & (vu1_ ? 0x03FFU : 0x00FFU));
                 return true;
             default:
                 return false;
@@ -771,6 +868,9 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 }
                 return true;
             }
+            case 16U: // RINIT
+                vi_[kRegR] = 0x3F800000U | (reg_lane(fs, fsf) & 0x007FFFFFU);
+                return true;
             default:
                 return false;
             }
@@ -783,10 +883,14 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             case 14U: // WAITQ -- synchronous bring-up Q path has no pending latency.
             case 30U: // WAITP -- synchronous bring-up P path has no pending latency.
                 return true;
-            case 15U: // ISWR (VI[It]),VI[It]
+            case 15U: // ISWR (VI[Is]),VI[It]
                 for (std::uint32_t lane = 0; lane < 4U; ++lane)
                     if ((mask & (1U << lane)) != 0U)
                         (void)write_data32((indexed_address(is) + lane * 4U) & data_mask(), vi_[it] & 0xFFFFU);
+                return true;
+            case 16U: // RXOR
+                vi_[kRegR] = 0x3F800000U |
+                    ((vi_[kRegR] ^ reg_lane(fs, fsf)) & 0x007FFFFFU);
                 return true;
             default:
                 return false;

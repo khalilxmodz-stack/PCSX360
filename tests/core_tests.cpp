@@ -1003,6 +1003,72 @@ void test_vu_conversion_flags_and_full_micro_memory() {
           "VU1 micro PC wraps at its independent 16 KiB boundary");
 }
 
+
+void test_vu_status_clip_rng_and_vif_registers() {
+    pcsx360::VectorUnit vu0(false);
+    std::array<std::uint8_t, 8> program{};
+
+    const auto encode_lower = [](std::uint32_t op, std::uint32_t ft, std::uint32_t fs,
+                                 std::uint32_t mask, std::uint32_t low = 0U) {
+        return (op << 25U) | ((mask & 15U) << 21U) | ((ft & 31U) << 16U) |
+               ((fs & 31U) << 11U) | (low & 0x7FFU);
+    };
+    const auto run_lower = [&](std::uint32_t lower) {
+        store_le32(program, 0U, lower);
+        store_le32(program, 4U, 0U);
+        check(vu0.load_micro_program(program), "VU lower test instruction loads");
+        return vu0.step_micro();
+    };
+
+    vu0.set_vif_top(0x345U);
+    vu0.set_vif_itop(0x2ABU);
+    check(run_lower(encode_lower(60U, 3U, 0U, 15U, (26U << 6U) | 60U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(3U) == 0x345U,
+          "VU0 XTOP transfers the VIF TOP register into VI");
+    check(run_lower(encode_lower(60U, 4U, 0U, 15U, (26U << 6U) | 61U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(4U) == 0xABU,
+          "VU0 XITOP transfers the low 8-bit VIF ITOP value");
+
+    vu0.set_vf(1U, {{0x3F123456U, 0U, 0U, 0U}});
+    check(run_lower(encode_lower(60U, 0U, 1U, 15U, (16U << 6U) | 62U)) ==
+              pcsx360::VuStepStatus::Executed &&
+          (vu0.control(20U) & 0x007FFFFFU) == 0x00123456U,
+          "VU RINIT initializes the 23-bit random state from VF");
+    const std::uint32_t r_before = vu0.control(20U);
+    check(run_lower(encode_lower(60U, 5U, 0U, 15U, (16U << 6U) | 60U)) ==
+              pcsx360::VuStepStatus::Executed &&
+          vu0.vf(5U).lane == std::array<std::uint32_t,4>{vu0.control(20U),vu0.control(20U),vu0.control(20U),vu0.control(20U)} &&
+          vu0.control(20U) != r_before,
+          "VU RNEXT advances the LFSR and copies the new R value to selected VF lanes");
+
+    const std::uint32_t r_current = vu0.control(20U);
+    check(run_lower(encode_lower(60U, 6U, 0U, 15U, (16U << 6U) | 61U)) ==
+              pcsx360::VuStepStatus::Executed &&
+          vu0.vf(6U).lane == std::array<std::uint32_t,4>{r_current,r_current,r_current,r_current},
+          "VU RGET copies current random state without advancing it");
+
+    vu0.set_control(16U, 0x000000A5U);
+    check(run_lower(encode_lower(60U, 7U, 0U, 15U, (22U << 6U) | 60U | 0x05U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(7U) == 0x0005U,
+          "VU FSAND reads the low 12 bits of STATUS with a 12-bit immediate");
+    check(run_lower(encode_lower(60U, 8U, 0U, 15U, (23U << 6U) | 60U | 0x010U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(8U) == 0x00B5U,
+          "VU FSOR combines STATUS with an immediate");
+    check(run_lower(encode_lower(60U, 0U, 0U, 15U, (21U << 6U) | 60U | 0x040U)) ==
+              pcsx360::VuStepStatus::Executed && (vu0.control(16U) & 0x0FFFU) == 0x045U,
+          "VU FSSET updates STATUS sticky flags and keeps lower flag bits");
+
+    check(run_lower(encode_lower(60U, 0U, 0U, 15U, (17U << 6U) | 60U | 0x155U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.control(18U) == 0x155U,
+          "VU FCSET updates CLIP");
+    check(run_lower(encode_lower(60U, 1U, 0U, 15U, (28U << 6U) | 60U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 0x155U,
+          "VU FCGET returns the lower 12 CLIP bits in the selected VI register");
+    check(run_lower(encode_lower(60U, 0U, 0U, 15U, (16U << 6U) | 60U | 0x155U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
+          "VU FCEQ compares CLIP with the encoded immediate into VI1");
+}
+
 void test_guest_runner_continues_through_bios_exception_vector() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x500> bios{};
@@ -1684,6 +1750,7 @@ int main() {
     test_guest_runner_continues_through_bios_exception_vector();
     test_vu_macro_and_micro_execution();
     test_vu_conversion_flags_and_full_micro_memory();
+    test_vu_status_clip_rng_and_vif_registers();
     test_vu_micro_lowerop_integer_decode();
     test_vu_micro_transfer_and_indexed_data_ops();
     test_vu_micro_halfword_memory_and_decrement_addressing();
