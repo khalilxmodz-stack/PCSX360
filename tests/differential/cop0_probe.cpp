@@ -38,7 +38,11 @@ int main() {
             mtc0(0U, 2U),  // Clear EntryLo0
             mtc0(0U, 3U),  // Clear EntryLo1
             0x42000001U,   // TLBR
-            mtc0(6U, 10U), // Set lookup key
+            (0x10U << 26U) | (7U << 16U) | (5U << 11U),  // MFC0 r7, PageMask
+            (0x10U << 26U) | (8U << 16U) | (10U << 11U), // MFC0 r8, EntryHi
+            (0x10U << 26U) | (9U << 16U) | (2U << 11U),  // MFC0 r9, EntryLo0
+            (0x10U << 26U) | (10U << 16U) | (3U << 11U), // MFC0 r10, EntryLo1
+            mtc0(6U, 10U), // Set lookup key after preserving TLBR readback
             0x42000008U    // TLBP
         };
         for (std::uint32_t i = 0; i < sizeof(program) / sizeof(program[0]); ++i)
@@ -46,10 +50,10 @@ int main() {
 
         const pcsx360::EeRunResult result = cpu.run(memory, sizeof(program) / sizeof(program[0]));
         std::cout << std::dec << static_cast<unsigned int>(result.status) << ' '
-                  << std::hex << cpu.cp0(5U) << ' '
-                  << cpu.cp0(10U) << ' '
-                  << cpu.cp0(2U) << ' '
-                  << cpu.cp0(3U) << ' '
+                  << std::hex << static_cast<std::uint32_t>(cpu.reg(7U)) << ' '
+                  << static_cast<std::uint32_t>(cpu.reg(8U)) << ' '
+                  << static_cast<std::uint32_t>(cpu.reg(9U)) << ' '
+                  << static_cast<std::uint32_t>(cpu.reg(10U)) << ' '
                   << cpu.cp0(0U) << '\n';
     }
     return std::cin.bad() ? 1 : 0;
