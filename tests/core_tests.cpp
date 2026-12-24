@@ -605,7 +605,7 @@ void test_bios_rom_mapping_and_boot() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x500> bios{};
     store_le32(bios, 0x000U, encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status)); // MTC0 Status
-    store_le32(bios, 0x004U, 0xFFFFFFFFU); // Reserved instruction after ERL is cleared
+    store_le32(bios, 0x004U, 0x42000000U); // Reserved COP0 operation after ERL is cleared
     store_le32(bios, 0x200U, encode_i(0x09U, 0U, 3U, 11U));
     store_le32(bios, 0x380U, encode_i(0x09U, 0U, 2U, 9U));
     store_le32(bios, 0x400U, 0x42000018U);                 // ERET
@@ -614,11 +614,19 @@ void test_bios_rom_mapping_and_boot() {
           "BIOS image size and loaded state are exposed");
 
     std::uint32_t physical = 0, cached = 0, uncached = 0;
-    check(memory.read32(pcsx360::Ps2Memory::kBiosPhysicalBase, physical) &&
-          memory.read32(0x9FC00000U, cached) &&
-          memory.read32(0xBFC00000U, uncached) &&
-          physical == cached && cached == uncached &&
-          physical == encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status),
+    const bool physical_read = memory.read32(pcsx360::Ps2Memory::kBiosPhysicalBase, physical);
+    const bool cached_read = memory.read32(0x9FC00000U, cached);
+    const bool uncached_read = memory.read32(0xBFC00000U, uncached);
+    const std::uint32_t first_instruction = encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status);
+    if (!physical_read || !cached_read || !uncached_read ||
+        physical != first_instruction || cached != first_instruction || uncached != first_instruction) {
+        std::cerr << "BIOS_ALIAS_DEBUG reads=" << physical_read << cached_read << uncached_read
+                  << " physical=0x" << std::hex << physical
+                  << " kseg0=0x" << cached << " kseg1=0x" << uncached
+                  << " expected=0x" << first_instruction << std::dec << '\n';
+    }
+    check(physical_read && cached_read && uncached_read &&
+          physical == cached && cached == uncached && physical == first_instruction,
           "BIOS ROM is visible at physical, KSEG0 and KSEG1 aliases");
     check(!memory.write32(pcsx360::Ps2Memory::kBiosPhysicalBase, 0U) &&
           !memory.write32(0xBFC00000U, 0U),
@@ -830,7 +838,8 @@ void test_tlb_asid_switching_and_page_mask_sizes() {
                       << " lo0=0x" << cpu.cp0(2U)
                       << " lo1=0x" << cpu.cp0(3U) << std::dec << '\\n';
         }
-        check(loaded && cpu.reg(7U) == marker,
+        const std::uint64_t sign_extended_marker = 0xFFFFFFFF00000000ULL | marker;
+        check(loaded && cpu.reg(7U) == sign_extended_marker,
               "legal PageMask selects the correct even/odd page and aligned PFN");
     }
 }
