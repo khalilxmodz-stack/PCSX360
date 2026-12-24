@@ -716,6 +716,31 @@ void test_cop1_accumulator_rounding_and_exceptions() {
           "FCR31 records divide-by-zero cause and sticky flag");
 }
 
+void test_cop0_count_compare_timer_interrupt() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0x00018001U); // IE, EIE and interrupt mask IP7.
+    cpu.set_reg(2U, 3U);
+    (void)memory.write32(0U, encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status));
+    (void)memory.write32(4U, encode_cop0(4U, 2U, 11U)); // MTC0 Compare
+    (void)memory.write32(8U, 0U);
+    (void)memory.write32(12U, 0U);
+
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed,
+          "CP0 Status enables the timer interrupt mask");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.cp0(11U) == 3U && (cpu.cp0(pcsx360::EeCpu::kCp0Cause) & (1U << 15U)) == 0U,
+          "writing Compare arms the timer and clears pending IP7");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          (cpu.cp0(pcsx360::EeCpu::kCp0Cause) & (1U << 15U)) != 0U,
+          "Count reaching Compare raises the timer pending bit");
+    check(cpu.interrupt_pending(), "CP0 timer pending bit is eligible under Status mask");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::Interrupt,
+          "CP0 Count/Compare timer interrupt enters the EE exception path");
+}
+
 void test_cop1_single_precision() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -753,6 +778,7 @@ int main() {
     test_regimm_immediate_trap_boundaries();
     test_cop0_registers_and_exceptions();
     test_delay_slot_exception_and_interrupts();
+    test_cop0_count_compare_timer_interrupt();
     test_cop1_single_precision();
     test_cop1_accumulator_rounding_and_exceptions();
 
