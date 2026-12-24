@@ -485,8 +485,21 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
     const U128 b = gpr_[rt];
     U128 result{};
 
-    auto signed_div32 = [](std::int32_t lhs, std::int32_t rhs, std::uint64_t& quotient,
-                           std::uint64_t& remainder) {
+    const auto put64 = [](U128& value, unsigned int lane, std::uint64_t word) {
+        if (lane == 0U) value.lo = word;
+        else value.hi = word;
+    };
+    const auto lane_s32 = [](U128 value, unsigned int lane) {
+        return static_cast<std::int32_t>(lane32(value, lane));
+    };
+    const auto lane_s16 = [](U128 value, unsigned int lane) {
+        return static_cast<std::int16_t>(lane16(value, lane));
+    };
+    const auto lane_s8 = [](U128 value, unsigned int lane) {
+        return static_cast<std::int8_t>(lane8(value, lane));
+    };
+    const auto signed_div32 = [](std::int32_t lhs, std::int32_t rhs,
+                                 std::uint64_t& quotient, std::uint64_t& remainder) {
         if (rhs == 0) {
             quotient = sign_extend32(lhs < 0 ? 1U : 0xFFFFFFFFU);
             remainder = sign_extend32(static_cast<std::uint32_t>(lhs));
@@ -498,9 +511,8 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
             remainder = sign_extend32(static_cast<std::uint32_t>(lhs % rhs));
         }
     };
-
-    auto unsigned_div32 = [](std::uint32_t lhs, std::uint32_t rhs, std::uint64_t& quotient,
-                             std::uint64_t& remainder) {
+    const auto unsigned_div32 = [](std::uint32_t lhs, std::uint32_t rhs,
+                                   std::uint64_t& quotient, std::uint64_t& remainder) {
         if (rhs == 0U) {
             quotient = 0xFFFFFFFFFFFFFFFFULL;
             remainder = sign_extend32(lhs);
@@ -509,8 +521,109 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
             remainder = sign_extend32(lhs % rhs);
         }
     };
+    const auto update_pair_maddw = [&](bool subtract) {
+        for (unsigned int pair = 0; pair < 2U; ++pair) {
+            const unsigned int source_lane = pair * 2U;
+            const std::int64_t product =
+                static_cast<std::int64_t>(lane_s32(a, source_lane)) *
+                static_cast<std::int64_t>(lane_s32(b, source_lane));
+            const std::uint64_t hi_bits =
+                static_cast<std::uint64_t>(lane32(hi_, source_lane)) << 32U;
+            std::uint64_t combined_bits = hi_bits;
+            if (subtract)
+                combined_bits -= static_cast<std::uint64_t>(product);
+            else
+                combined_bits += static_cast<std::uint64_t>(product);
 
-    // The two MMI accumulator banks are HI/LO low and high 64-bit halves.
+            std::int64_t combined = std::bit_cast<std::int64_t>(combined_bits);
+            if (!subtract && source_lane == 0U) {
+                const std::uint32_t rt_word = lane32(b, source_lane);
+                if (((rt_word & 0x7FFFFFFFU) == 0U ||
+                     (rt_word & 0x7FFFFFFFU) == 0x7FFFFFFFU) &&
+                    lane32(a, source_lane) != rt_word) {
+                    combined_bits += 0x70000000ULL;
+                    combined = std::bit_cast<std::int64_t>(combined_bits);
+                }
+            }
+            const std::int32_t high_result =
+                static_cast<std::int32_t>(combined / 4294967295LL);
+            const std::uint32_t low_result = subtract
+                ? lane32(lo_, source_lane) - static_cast<std::uint32_t>(product)
+                : lane32(lo_, source_lane) + static_cast<std::uint32_t>(product);
+            put64(lo_, pair, sign_extend32(low_result));
+            put64(hi_, pair, sign_extend32(static_cast<std::uint32_t>(high_result)));
+            put32(result, pair * 2U, lane32(lo_, pair * 2U));
+            put32(result, pair * 2U + 1U, lane32(hi_, pair * 2U));
+        }
+    };
+    const auto update_pair_madduw = [&]() {
+        for (unsigned int pair = 0; pair < 2U; ++pair) {
+            const unsigned int source_lane = pair * 2U;
+            const std::uint64_t accumulator =
+                (static_cast<std::uint64_t>(lane32(hi_, source_lane)) << 32U) |
+                lane32(lo_, source_lane);
+            const std::uint64_t product =
+                static_cast<std::uint64_t>(lane32(a, source_lane)) *
+                static_cast<std::uint64_t>(lane32(b, source_lane));
+            const std::uint64_t sum = accumulator + product;
+            put64(lo_, pair, sign_extend32(static_cast<std::uint32_t>(sum)));
+            put64(hi_, pair, sign_extend32(static_cast<std::uint32_t>(sum >> 32U)));
+            put64(result, pair, sum);
+        }
+    };
+    const auto update_halfword_accumulator = [&](bool subtract) {
+        for (unsigned int lane = 0; lane < 8U; ++lane) {
+            const std::int32_t product =
+                static_cast<std::int32_t>(lane_s16(a, lane)) *
+                static_cast<std::int32_t>(lane_s16(b, lane));
+            const unsigned int word_lane = (lane < 4U) ? lane : lane - 2U;
+            U128& accumulator = ((lane < 2U) || (lane >= 4U && lane < 6U)) ? lo_ : hi_;
+            const std::uint32_t previous = lane32(accumulator, word_lane);
+            put32(accumulator, word_lane, subtract
+                ? previous - static_cast<std::uint32_t>(product)
+                : previous + static_cast<std::uint32_t>(product));
+        }
+        put32(result, 0U, lane32(lo_, 0U));
+        put32(result, 1U, lane32(hi_, 0U));
+        put32(result, 2U, lane32(lo_, 2U));
+        put32(result, 3U, lane32(hi_, 2U));
+    };
+
+    // Primary MMI functions which are not sub-tables.
+    if (outer == 0x04U) { // PLZCW
+        put32(result, 0U, leading_sign_count(lane32(a, 0U)));
+        put32(result, 1U, leading_sign_count(lane32(a, 1U)));
+        write_reg128(rd, result);
+        return EeStepStatus::Executed;
+    }
+    if (outer == 0x00U || outer == 0x01U ||
+        outer == 0x20U || outer == 0x21U) { // MADD/MADDU and MADD1/MADDU1
+        const bool upper_bank = outer >= 0x20U;
+        const bool unsigned_multiply = (outer & 1U) != 0U;
+        const std::uint64_t hi_value = upper_bank ? hi_.hi : hi_.lo;
+        const std::uint64_t lo_value = upper_bank ? lo_.hi : lo_.lo;
+        const std::uint64_t accumulator =
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hi_value)) << 32U) |
+            static_cast<std::uint32_t>(lo_value);
+        const std::uint64_t product = unsigned_multiply
+            ? static_cast<std::uint64_t>(static_cast<std::uint32_t>(a.lo)) *
+              static_cast<std::uint64_t>(static_cast<std::uint32_t>(b.lo))
+            : static_cast<std::uint64_t>(
+              static_cast<std::int64_t>(static_cast<std::int32_t>(a.lo)) *
+              static_cast<std::int64_t>(static_cast<std::int32_t>(b.lo)));
+        const std::uint64_t sum = accumulator + product;
+        const std::uint64_t new_lo = sign_extend32(static_cast<std::uint32_t>(sum));
+        const std::uint64_t new_hi = sign_extend32(static_cast<std::uint32_t>(sum >> 32U));
+        if (upper_bank) {
+            lo_.hi = new_lo;
+            hi_.hi = new_hi;
+        } else {
+            lo_.lo = new_lo;
+            hi_.lo = new_hi;
+        }
+        write_reg64(rd, new_lo);
+        return EeStepStatus::Executed;
+    }
     if (outer == 0x10U || outer == 0x12U) { // MFHI1 / MFLO1
         write_reg64(rd, outer == 0x10U ? hi_.hi : lo_.hi);
         return EeStepStatus::Executed;
@@ -520,173 +633,563 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
         else lo_.hi = gpr_[rs].lo;
         return EeStepStatus::Executed;
     }
-    if (outer == 0x18U || outer == 0x19U || outer == 0x1AU || outer == 0x1BU ||
-        outer == 0x20U || outer == 0x21U) {
+    if (outer == 0x18U || outer == 0x19U ||
+        outer == 0x1AU || outer == 0x1BU) { // MULT1/MULTU1/DIV1/DIVU1
         std::uint64_t& hi = hi_.hi;
         std::uint64_t& lo = lo_.hi;
-        if (outer == 0x18U || outer == 0x19U) { // MULT1 / MULTU1
+        if (outer == 0x18U || outer == 0x19U) {
             const std::uint64_t product = outer == 0x18U
-                ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(a.lo)) *
-                                              static_cast<std::int64_t>(static_cast<std::int32_t>(b.lo)))
+                ? static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(static_cast<std::int32_t>(a.lo)) *
+                    static_cast<std::int64_t>(static_cast<std::int32_t>(b.lo)))
                 : static_cast<std::uint64_t>(static_cast<std::uint32_t>(a.lo)) *
                   static_cast<std::uint64_t>(static_cast<std::uint32_t>(b.lo));
             lo = sign_extend32(static_cast<std::uint32_t>(product));
             hi = sign_extend32(static_cast<std::uint32_t>(product >> 32U));
-        } else if (outer == 0x1AU || outer == 0x1BU) {
-            if (outer == 0x1AU)
-                signed_div32(static_cast<std::int32_t>(a.lo), static_cast<std::int32_t>(b.lo), lo, hi);
-            else
-                unsigned_div32(static_cast<std::uint32_t>(a.lo), static_cast<std::uint32_t>(b.lo), lo, hi);
+        } else if (outer == 0x1AU) {
+            signed_div32(static_cast<std::int32_t>(a.lo), static_cast<std::int32_t>(b.lo), lo, hi);
         } else {
-            const std::uint64_t accum = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hi)) << 32U) |
-                                        static_cast<std::uint32_t>(lo);
-            const std::uint64_t product = outer == 0x20U
-                ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(a.lo)) *
-                                              static_cast<std::int64_t>(static_cast<std::int32_t>(b.lo)))
-                : static_cast<std::uint64_t>(static_cast<std::uint32_t>(a.lo)) *
-                  static_cast<std::uint64_t>(static_cast<std::uint32_t>(b.lo));
-            const std::uint64_t sum = accum + product;
-            lo = sign_extend32(static_cast<std::uint32_t>(sum));
-            hi = sign_extend32(static_cast<std::uint32_t>(sum >> 32U));
+            unsigned_div32(static_cast<std::uint32_t>(a.lo), static_cast<std::uint32_t>(b.lo), lo, hi);
         }
-        if (rd != 0U)
-            write_reg64(rd, lo);
+        if (rd != 0U) write_reg64(rd, lo);
         return EeStepStatus::Executed;
     }
 
-    if (outer == 0x00U || outer == 0x01U) { // MADD / MADDU, bank 0
-        const std::uint64_t accum = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hi_.lo)) << 32U) |
-                                    static_cast<std::uint32_t>(lo_.lo);
-        const std::uint64_t product = outer == 0x00U
-            ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(a.lo)) *
-                                          static_cast<std::int64_t>(static_cast<std::int32_t>(b.lo)))
-            : static_cast<std::uint64_t>(static_cast<std::uint32_t>(a.lo)) *
-              static_cast<std::uint64_t>(static_cast<std::uint32_t>(b.lo));
-        const std::uint64_t sum = accum + product;
-        lo_.lo = sign_extend32(static_cast<std::uint32_t>(sum));
-        hi_.lo = sign_extend32(static_cast<std::uint32_t>(sum >> 32U));
-        write_reg64(rd, lo_.lo);
+    // MMI0: packed word, halfword and byte arithmetic/logic.
+    if (outer == 0x08U) {
+        switch (sub) {
+        case 0: // PADDW
+            for (unsigned i = 0; i < 4; ++i) put32(result, i, lane32(a, i) + lane32(b, i));
+            break;
+        case 1: // PSUBW
+            for (unsigned i = 0; i < 4; ++i) put32(result, i, lane32(a, i) - lane32(b, i));
+            break;
+        case 2: // PCGTW
+            for (unsigned i = 0; i < 4; ++i)
+                put32(result, i, lane_s32(a, i) > lane_s32(b, i) ? 0xFFFFFFFFU : 0U);
+            break;
+        case 3: // PMAXW
+            for (unsigned i = 0; i < 4; ++i)
+                put32(result, i, lane_s32(a, i) > lane_s32(b, i) ? lane32(a, i) : lane32(b, i));
+            break;
+        case 4: // PADDH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, static_cast<std::uint16_t>(lane16(a, i) + lane16(b, i)));
+            break;
+        case 5: // PSUBH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, static_cast<std::uint16_t>(lane16(a, i) - lane16(b, i)));
+            break;
+        case 6: // PCGTH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, lane_s16(a, i) > lane_s16(b, i) ? 0xFFFFU : 0U);
+            break;
+        case 7: // PMAXH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, lane_s16(a, i) > lane_s16(b, i) ? lane16(a, i) : lane16(b, i));
+            break;
+        case 8: // PADDB
+            for (unsigned i = 0; i < 16; ++i) put8(result, i, static_cast<std::uint8_t>(lane8(a, i) + lane8(b, i)));
+            break;
+        case 9: // PSUBB
+            for (unsigned i = 0; i < 16; ++i) put8(result, i, static_cast<std::uint8_t>(lane8(a, i) - lane8(b, i)));
+            break;
+        case 10: // PCGTB
+            for (unsigned i = 0; i < 16; ++i) put8(result, i, lane_s8(a, i) > lane_s8(b, i) ? 0xFFU : 0U);
+            break;
+        case 16: // PADDSW
+            for (unsigned i = 0; i < 4; ++i) put32(result, i, clamp_s32(static_cast<std::int64_t>(lane_s32(a, i)) + lane_s32(b, i)));
+            break;
+        case 17: // PSUBSW
+            for (unsigned i = 0; i < 4; ++i) put32(result, i, clamp_s32(static_cast<std::int64_t>(lane_s32(a, i)) - lane_s32(b, i)));
+            break;
+        case 18: // PEXTLW
+            for (unsigned i = 0; i < 2; ++i) {
+                put32(result, i * 2U, lane32(b, i));
+                put32(result, i * 2U + 1U, lane32(a, i));
+            }
+            break;
+        case 19: // PPACW
+            put32(result, 0U, lane32(b, 0U)); put32(result, 1U, lane32(b, 2U));
+            put32(result, 2U, lane32(a, 0U)); put32(result, 3U, lane32(a, 2U));
+            break;
+        case 20: // PADDSH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, clamp_s16(static_cast<std::int32_t>(lane_s16(a, i)) + lane_s16(b, i)));
+            break;
+        case 21: // PSUBSH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, clamp_s16(static_cast<std::int32_t>(lane_s16(a, i)) - lane_s16(b, i)));
+            break;
+        case 22: // PEXTLH
+            for (unsigned i = 0; i < 4; ++i) {
+                put16(result, i * 2U, lane16(b, i));
+                put16(result, i * 2U + 1U, lane16(a, i));
+            }
+            break;
+        case 23: // PPACH
+            for (unsigned i = 0; i < 4; ++i) {
+                put16(result, i, lane16(b, i * 2U));
+                put16(result, i + 4U, lane16(a, i * 2U));
+            }
+            break;
+        case 24: // PADDSB
+            for (unsigned i = 0; i < 16; ++i) put8(result, i, clamp_s8(static_cast<std::int16_t>(lane_s8(a, i)) + lane_s8(b, i)));
+            break;
+        case 25: // PSUBSB
+            for (unsigned i = 0; i < 16; ++i) put8(result, i, clamp_s8(static_cast<std::int16_t>(lane_s8(a, i)) - lane_s8(b, i)));
+            break;
+        case 26: // PEXTLB
+            for (unsigned i = 0; i < 8; ++i) {
+                put8(result, i * 2U, lane8(b, i));
+                put8(result, i * 2U + 1U, lane8(a, i));
+            }
+            break;
+        case 27: // PPACB
+            for (unsigned i = 0; i < 8; ++i) {
+                put8(result, i, lane8(b, i * 2U));
+                put8(result, i + 8U, lane8(a, i * 2U));
+            }
+            break;
+        case 30: // PEXT5
+            for (unsigned i = 0; i < 4; ++i) {
+                const std::uint32_t v = lane32(b, i);
+                put32(result, i, ((v & 0x0000001FU) << 3U) |
+                                  ((v & 0x000003E0U) << 6U) |
+                                  ((v & 0x00007C00U) << 9U) |
+                                  ((v & 0x00008000U) << 16U));
+            }
+            break;
+        case 31: // PPAC5
+            for (unsigned i = 0; i < 4; ++i) {
+                const std::uint32_t v = lane32(b, i);
+                put32(result, i, ((v >> 3U) & 0x1FU) |
+                                  ((v >> 6U) & 0x3E0U) |
+                                  ((v >> 9U) & 0x7C00U) |
+                                  ((v >> 16U) & 0x8000U));
+            }
+            break;
+        default:
+            return EeStepStatus::UnsupportedInstruction;
+        }
+        write_reg128(rd, result);
         return EeStepStatus::Executed;
     }
 
-    // The MMI0/MMI1/MMI2/MMI3 sub-opcode is bits 10..6.
-    if (outer == 0x08U) { // MMI0
+    // MMI1: absolute, equality/min, unsigned saturating and byte/halfword extracts.
+    if (outer == 0x28U) {
         switch (sub) {
-        case 0: for (unsigned i=0;i<4;++i) put32(result,i,lane32(a,i)+lane32(b,i)); break; // PADDW
-        case 1: for (unsigned i=0;i<4;++i) put32(result,i,lane32(a,i)-lane32(b,i)); break; // PSUBW
-        case 2: for (unsigned i=0;i<4;++i) put32(result,i,static_cast<std::int32_t>(lane32(a,i))>static_cast<std::int32_t>(lane32(b,i))?0xFFFFFFFFU:0U); break;
-        case 3: for (unsigned i=0;i<4;++i) put32(result,i,static_cast<std::int32_t>(lane32(a,i))>static_cast<std::int32_t>(lane32(b,i))?lane32(a,i):lane32(b,i)); break;
-        case 4: for (unsigned i=0;i<8;++i) put16(result,i,static_cast<std::uint16_t>(lane16(a,i)+lane16(b,i))); break;
-        case 5: for (unsigned i=0;i<8;++i) put16(result,i,static_cast<std::uint16_t>(lane16(a,i)-lane16(b,i))); break;
-        case 6: for (unsigned i=0;i<8;++i) put16(result,i,static_cast<std::int16_t>(lane16(a,i))>static_cast<std::int16_t>(lane16(b,i))?0xFFFFU:0U); break;
-        case 7: for (unsigned i=0;i<8;++i) put16(result,i,static_cast<std::int16_t>(lane16(a,i))>static_cast<std::int16_t>(lane16(b,i))?lane16(a,i):lane16(b,i)); break;
-        case 8: for (unsigned i=0;i<16;++i) put8(result,i,static_cast<std::uint8_t>(lane8(a,i)+lane8(b,i))); break;
-        case 9: for (unsigned i=0;i<16;++i) put8(result,i,static_cast<std::uint8_t>(lane8(a,i)-lane8(b,i))); break;
-        case 10: for (unsigned i=0;i<16;++i) put8(result,i,static_cast<std::int8_t>(lane8(a,i))>static_cast<std::int8_t>(lane8(b,i))?0xFFU:0U); break;
-        case 16: for (unsigned i=0;i<4;++i) put32(result,i,clamp_s32(static_cast<std::int64_t>(static_cast<std::int32_t>(lane32(a,i)))+static_cast<std::int32_t>(lane32(b,i)))); break;
-        case 17: for (unsigned i=0;i<4;++i) put32(result,i,clamp_s32(static_cast<std::int64_t>(static_cast<std::int32_t>(lane32(a,i)))-static_cast<std::int32_t>(lane32(b,i)))); break;
-        case 18:
-            for (unsigned i=0;i<4;++i) put32(result,i,(i&1U)?lane32(a,(i-1U)/2U):lane32(b,i/2U));
-            break; // PEXTLW
-        case 19:
-            put32(result,0,lane32(b,0)); put32(result,1,lane32(b,2));
-            put32(result,2,lane32(a,0)); put32(result,3,lane32(a,2));
-            break; // PPACW
-        case 20: for (unsigned i=0;i<8;++i) put16(result,i,clamp_s16(static_cast<std::int32_t>(static_cast<std::int16_t>(lane16(a,i)))+static_cast<std::int16_t>(lane16(b,i)))); break;
-        case 21: for (unsigned i=0;i<8;++i) put16(result,i,clamp_s16(static_cast<std::int32_t>(static_cast<std::int16_t>(lane16(a,i)))-static_cast<std::int16_t>(lane16(b,i)))); break;
-        case 22:
-            for (unsigned i=0;i<8;++i) put16(result,i,(i&1U)?lane16(a,(i-1U)/2U):lane16(b,i/2U));
+        case 1: // PABSW
+            for (unsigned i = 0; i < 4; ++i) {
+                const std::int32_t v = lane_s32(b, i);
+                put32(result, i, v == std::numeric_limits<std::int32_t>::min()
+                    ? 0x7FFFFFFFU : static_cast<std::uint32_t>(v < 0 ? -v : v));
+            }
             break;
-        case 23:
-            for (unsigned i=0;i<4;++i) { put16(result,i,lane16(b,i*2U)); put16(result,i+4U,lane16(a,i*2U)); }
+        case 2: // PCEQW
+            for (unsigned i = 0; i < 4; ++i) put32(result, i, lane32(a, i) == lane32(b, i) ? 0xFFFFFFFFU : 0U);
             break;
-        case 24: for (unsigned i=0;i<16;++i) put8(result,i,clamp_s8(static_cast<std::int16_t>(static_cast<std::int8_t>(lane8(a,i)))+static_cast<std::int8_t>(lane8(b,i)))); break;
-        case 25: for (unsigned i=0;i<16;++i) put8(result,i,clamp_s8(static_cast<std::int16_t>(static_cast<std::int8_t>(lane8(a,i)))-static_cast<std::int8_t>(lane8(b,i)))); break;
-        case 26:
-            for (unsigned i=0;i<16;++i) put8(result,i,(i&1U)?lane8(a,(i-1U)/2U):lane8(b,i/2U));
+        case 3: // PMINW
+            for (unsigned i = 0; i < 4; ++i) put32(result, i, lane_s32(a, i) < lane_s32(b, i) ? lane32(a, i) : lane32(b, i));
             break;
-        case 27:
-            for (unsigned i=0;i<8;++i) { put8(result,i,lane8(b,i*2U)); put8(result,i+8U,lane8(a,i*2U)); }
+        case 4: // PADSBH: subtract lanes 0..3, add lanes 4..7.
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, i < 4U
+                ? static_cast<std::uint16_t>(lane16(a, i) - lane16(b, i))
+                : static_cast<std::uint16_t>(lane16(a, i) + lane16(b, i)));
             break;
-        case 30: for (unsigned i=0;i<4;++i) put32(result,i,((lane32(b,i)&0x1FU)<<3U)|((lane32(b,i)&0x3E0U)<<6U)|((lane32(b,i)&0x7C00U)<<9U)|((lane32(b,i)&0x8000U)<<16U)); break;
-        case 31: for (unsigned i=0;i<4;++i) put32(result,i,((lane32(b,i)>>3U)&0x1FU)|((lane32(b,i)>>6U)&0x3E0U)|((lane32(b,i)>>9U)&0x7C00U)|((lane32(b,i)>>16U)&0x8000U)); break;
-        default: return EeStepStatus::UnsupportedInstruction;
+        case 5: // PABSH
+            for (unsigned i = 0; i < 8; ++i) {
+                const std::int16_t v = lane_s16(b, i);
+                put16(result, i, v == std::numeric_limits<std::int16_t>::min()
+                    ? 0x7FFFU : static_cast<std::uint16_t>(v < 0 ? -v : v));
+            }
+            break;
+        case 6: // PCEQH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, lane16(a, i) == lane16(b, i) ? 0xFFFFU : 0U);
+            break;
+        case 7: // PMINH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, lane_s16(a, i) < lane_s16(b, i) ? lane16(a, i) : lane16(b, i));
+            break;
+        case 10: // PCEQB
+            for (unsigned i = 0; i < 16; ++i) put8(result, i, lane8(a, i) == lane8(b, i) ? 0xFFU : 0U);
+            break;
+        case 16: // PADDUW
+            for (unsigned i = 0; i < 4; ++i) {
+                const std::uint64_t sum = static_cast<std::uint64_t>(lane32(a, i)) + lane32(b, i);
+                put32(result, i, static_cast<std::uint32_t>(std::min<std::uint64_t>(sum, 0xFFFFFFFFULL)));
+            }
+            break;
+        case 17: // PSUBUW
+            for (unsigned i = 0; i < 4; ++i) put32(result, i, lane32(a, i) > lane32(b, i) ? lane32(a, i) - lane32(b, i) : 0U);
+            break;
+        case 18: // PEXTUW
+            put32(result, 0U, lane32(b, 2U)); put32(result, 1U, lane32(a, 2U));
+            put32(result, 2U, lane32(b, 3U)); put32(result, 3U, lane32(a, 3U));
+            break;
+        case 20: // PADDUH
+            for (unsigned i = 0; i < 8; ++i) {
+                const std::uint32_t sum = static_cast<std::uint32_t>(lane16(a, i)) + lane16(b, i);
+                put16(result, i, static_cast<std::uint16_t>(std::min<std::uint32_t>(sum, 0xFFFFU)));
+            }
+            break;
+        case 21: // PSUBUH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, lane16(a, i) > lane16(b, i) ? static_cast<std::uint16_t>(lane16(a, i) - lane16(b, i)) : 0U);
+            break;
+        case 22: // PEXTUH
+            for (unsigned i = 0; i < 4; ++i) {
+                put16(result, i * 2U, lane16(b, i + 4U));
+                put16(result, i * 2U + 1U, lane16(a, i + 4U));
+            }
+            break;
+        case 24: // PADDUB
+            for (unsigned i = 0; i < 16; ++i) {
+                const std::uint16_t sum = static_cast<std::uint16_t>(lane8(a, i)) + lane8(b, i);
+                put8(result, i, static_cast<std::uint8_t>(std::min<std::uint16_t>(sum, 0xFFU)));
+            }
+            break;
+        case 25: // PSUBUB
+            for (unsigned i = 0; i < 16; ++i) put8(result, i, lane8(a, i) > lane8(b, i) ? static_cast<std::uint8_t>(lane8(a, i) - lane8(b, i)) : 0U);
+            break;
+        case 26: // PEXTUB
+            for (unsigned i = 0; i < 8; ++i) {
+                put8(result, i * 2U, lane8(b, i + 8U));
+                put8(result, i * 2U + 1U, lane8(a, i + 8U));
+            }
+            break;
+        case 27: { // QFSRV, concatenate Rs:Rt then shift right by SA bytes.
+            const unsigned shift = (sa_ & 0xFU) * 8U;
+            if (shift == 0U) {
+                result = b;
+            } else if (shift < 64U) {
+                result.lo = (b.lo >> shift) | (b.hi << (64U - shift));
+                result.hi = (b.hi >> shift) | (a.lo << (64U - shift));
+            } else {
+                const unsigned upper_shift = shift - 64U;
+                result.lo = b.hi >> upper_shift;
+                result.hi = a.lo >> upper_shift;
+                if (shift != 64U) {
+                    result.lo |= a.lo << (128U - shift);
+                    result.hi |= a.hi << (128U - shift);
+                }
+            }
+            break;
         }
-    } else if (outer == 0x28U) { // MMI1
-        switch (sub) {
-        case 1: for(unsigned i=0;i<4;++i){const std::int32_t v=static_cast<std::int32_t>(lane32(b,i));put32(result,i,v==std::numeric_limits<std::int32_t>::min()?0x7FFFFFFFU:static_cast<std::uint32_t>(v<0?-v:v));} break;
-        case 2: for(unsigned i=0;i<4;++i) put32(result,i,lane32(a,i)==lane32(b,i)?0xFFFFFFFFU:0U); break;
-        case 3: for(unsigned i=0;i<4;++i) put32(result,i,static_cast<std::int32_t>(lane32(a,i))<static_cast<std::int32_t>(lane32(b,i))?lane32(a,i):lane32(b,i)); break;
-        case 4: for(unsigned i=0;i<8;++i) put16(result,i,i<4?static_cast<std::uint16_t>(lane16(a,i)-lane16(b,i)):static_cast<std::uint16_t>(lane16(a,i)+lane16(b,i))); break;
-        case 5: for(unsigned i=0;i<8;++i){const std::int16_t v=static_cast<std::int16_t>(lane16(b,i));put16(result,i,v==std::numeric_limits<std::int16_t>::min()?0x7FFFU:static_cast<std::uint16_t>(v<0?-v:v));} break;
-        case 6: for(unsigned i=0;i<8;++i) put16(result,i,lane16(a,i)==lane16(b,i)?0xFFFFU:0U); break;
-        case 7: for(unsigned i=0;i<8;++i) put16(result,i,static_cast<std::int16_t>(lane16(a,i))<static_cast<std::int16_t>(lane16(b,i))?lane16(a,i):lane16(b,i)); break;
-        case 10: for(unsigned i=0;i<16;++i) put8(result,i,lane8(a,i)==lane8(b,i)?0xFFU:0U); break;
-        case 16: for(unsigned i=0;i<4;++i) put32(result,i,static_cast<std::uint32_t>(lane32(a,i)+lane32(b,i))); break; // PADDUW
-        case 17: for(unsigned i=0;i<4;++i) put32(result,i,static_cast<std::uint32_t>(lane32(a,i)-lane32(b,i))); break; // PSUBUW
-        case 20: for(unsigned i=0;i<8;++i) put16(result,i,static_cast<std::uint16_t>(lane16(a,i)+lane16(b,i))); break;
-        case 21: for(unsigned i=0;i<8;++i) put16(result,i,static_cast<std::uint16_t>(lane16(a,i)-lane16(b,i))); break;
-        case 24: for(unsigned i=0;i<16;++i) put8(result,i,static_cast<std::uint8_t>(lane8(a,i)+lane8(b,i))); break;
-        case 25: for(unsigned i=0;i<16;++i) put8(result,i,static_cast<std::uint8_t>(lane8(a,i)-lane8(b,i))); break;
-        default: return EeStepStatus::UnsupportedInstruction;
+        default:
+            return EeStepStatus::UnsupportedInstruction;
         }
-    } else if (outer == 0x09U) { // MMI2
+        write_reg128(rd, result);
+        return EeStepStatus::Executed;
+    }
+
+    // MMI2: accumulators, packed word shifts, halfword multiply and shuffles.
+    if (outer == 0x09U) {
         switch (sub) {
-        case 2: for(unsigned i=0;i<4;++i) put32(result,i,lane32(b,i) << (lane32(a,i)&31U)); break;
-        case 3: for(unsigned i=0;i<4;++i) put32(result,i,lane32(b,i) >> (lane32(a,i)&31U)); break;
-        case 8: write_reg128(rd,hi_); return EeStepStatus::Executed; // PMFHI
-        case 9: write_reg128(rd,lo_); return EeStepStatus::Executed; // PMFLO
-        case 18: result={a.lo&b.lo,a.hi&b.hi}; break;
-        case 19: result={a.lo^b.lo,a.hi^b.hi}; break;
-        default: return EeStepStatus::UnsupportedInstruction;
+        case 0: // PMADDW
+            update_pair_maddw(false);
+            break;
+        case 2: // PSLLVW: the EE writes sign-extended 32-bit results to the two 64-bit lanes.
+            result.lo = sign_extend32(lane32(b, 0U) << (lane32(a, 0U) & 31U));
+            result.hi = sign_extend32(lane32(b, 2U) << (lane32(a, 2U) & 31U));
+            break;
+        case 3: // PSRLVW
+            result.lo = sign_extend32(lane32(b, 0U) >> (lane32(a, 0U) & 31U));
+            result.hi = sign_extend32(lane32(b, 2U) >> (lane32(a, 2U) & 31U));
+            break;
+        case 4: // PMSUBW
+            update_pair_maddw(true);
+            break;
+        case 8: // PMFHI
+            result = hi_;
+            break;
+        case 9: // PMFLO
+            result = lo_;
+            break;
+        case 10: // PINTH
+            for (unsigned i = 0; i < 4; ++i) {
+                put16(result, i * 2U, lane16(b, i));
+                put16(result, i * 2U + 1U, lane16(a, i + 4U));
+            }
+            break;
+        case 12: // PMULTW
+        case 28: // PMULTH
+            if (sub == 12U) {
+                for (unsigned pair = 0; pair < 2U; ++pair) {
+                    const unsigned source_lane = pair * 2U;
+                    const std::int64_t product =
+                        static_cast<std::int64_t>(lane_s32(a, source_lane)) *
+                        static_cast<std::int64_t>(lane_s32(b, source_lane));
+                    put64(lo_, pair, sign_extend32(static_cast<std::uint32_t>(product)));
+                    put64(hi_, pair, sign_extend32(static_cast<std::uint32_t>(static_cast<std::uint64_t>(product) >> 32U)));
+                    put64(result, pair, static_cast<std::uint64_t>(product));
+                }
+            } else {
+                for (unsigned i = 0; i < 8; ++i) {
+                    const std::int32_t product =
+                        static_cast<std::int32_t>(lane_s16(a, i)) * lane_s16(b, i);
+                    U128& accumulator = ((i < 2U) || (i >= 4U && i < 6U)) ? lo_ : hi_;
+                    const unsigned word_lane = (i < 4U) ? i % 2U : (i - 4U) % 2U + 2U;
+                    put32(accumulator, word_lane, static_cast<std::uint32_t>(product));
+                }
+                put32(result, 0U, lane32(lo_, 0U));
+                put32(result, 1U, lane32(hi_, 0U));
+                put32(result, 2U, lane32(lo_, 2U));
+                put32(result, 3U, lane32(hi_, 2U));
+            }
+            break;
+        case 13: // PDIVW: divide signed word pairs (lanes 0 and 2).
+            for (unsigned pair = 0; pair < 2U; ++pair) {
+                const unsigned source_lane = pair * 2U;
+                std::uint64_t quotient = 0, remainder = 0;
+                signed_div32(lane_s32(a, source_lane), lane_s32(b, source_lane), quotient, remainder);
+                put64(lo_, pair, quotient);
+                put64(hi_, pair, remainder);
+            }
+            break;
+        case 14: // PCPYLD
+            result = {a.lo, b.lo};
+            break;
+        case 16: // PMADDH
+            update_halfword_accumulator(false);
+            break;
+        case 17: { // PHMADH
+            for (unsigned pair = 0; pair < 4U; ++pair) {
+                const unsigned half = pair * 2U;
+                const std::int32_t first =
+                    static_cast<std::int32_t>(lane_s16(a, half + 1U)) * lane_s16(b, half + 1U);
+                const std::int32_t sum = first +
+                    static_cast<std::int32_t>(lane_s16(a, half)) * lane_s16(b, half);
+                U128& accumulator = (pair == 0U || pair == 2U) ? lo_ : hi_;
+                const unsigned word = pair < 2U ? pair : pair;
+                put32(accumulator, word, static_cast<std::uint32_t>(sum));
+                put32(accumulator, word + 1U, static_cast<std::uint32_t>(first));
+            }
+            put32(result, 0U, lane32(lo_, 0U));
+            put32(result, 1U, lane32(hi_, 0U));
+            put32(result, 2U, lane32(lo_, 2U));
+            put32(result, 3U, lane32(hi_, 2U));
+            break;
         }
-    } else if (outer == 0x29U) { // MMI3
-        switch (sub) {
-        case 18: result={a.lo|b.lo,a.hi|b.hi}; break;
-        case 19: result={~(a.lo|b.lo),~(a.hi|b.hi)}; break;
-        case 8: hi_=a; return EeStepStatus::Executed; // PMTHI
-        case 9: lo_=a; return EeStepStatus::Executed; // PMTLO
-        default: return EeStepStatus::UnsupportedInstruction;
+        case 18: // PAND
+            result = {a.lo & b.lo, a.hi & b.hi};
+            break;
+        case 19: // PXOR
+            result = {a.lo ^ b.lo, a.hi ^ b.hi};
+            break;
+        case 20: // PMSUBH
+            update_halfword_accumulator(true);
+            break;
+        case 21: { // PHMSBH: difference in even lanes, complement of odd products in odd lanes.
+            for (unsigned pair = 0; pair < 4U; ++pair) {
+                const unsigned half = pair * 2U;
+                const std::int32_t first =
+                    static_cast<std::int32_t>(lane_s16(a, half + 1U)) * lane_s16(b, half + 1U);
+                const std::int32_t difference = first -
+                    static_cast<std::int32_t>(lane_s16(a, half)) * lane_s16(b, half);
+                U128& accumulator = (pair == 0U || pair == 2U) ? lo_ : hi_;
+                const unsigned word = pair < 2U ? pair : pair;
+                put32(accumulator, word, static_cast<std::uint32_t>(difference));
+                put32(accumulator, word + 1U, ~static_cast<std::uint32_t>(first));
+            }
+            put32(result, 0U, lane32(lo_, 0U));
+            put32(result, 1U, lane32(hi_, 0U));
+            put32(result, 2U, lane32(lo_, 2U));
+            put32(result, 3U, lane32(hi_, 2U));
+            break;
         }
-    } else if (outer == 0x30U) { // PMFHL
+        case 24: // PEXEH
+            for (unsigned i = 0; i < 8; ++i) {
+                const unsigned source = (i / 4U) * 4U + ((i % 4U) == 0U ? 2U :
+                    (i % 4U) == 1U ? 1U : (i % 4U) == 2U ? 0U : 3U);
+                put16(result, i, lane16(b, source));
+            }
+            break;
+        case 25: // PREVH
+            for (unsigned i = 0; i < 8; ++i) put16(result, i, lane16(b, (i / 4U) * 4U + (3U - (i % 4U))));
+            break;
+        case 29: { // PDIVBW: four signed word lanes divided by Rt halfword lane zero.
+            const std::int16_t divisor = lane_s16(b, 0U);
+            for (unsigned i = 0; i < 4; ++i) {
+                const std::int32_t dividend = lane_s32(a, i);
+                std::int32_t quotient = 0, remainder = 0;
+                if (static_cast<std::uint32_t>(dividend) == 0x80000000U &&
+                    static_cast<std::uint16_t>(divisor) == 0xFFFFU) {
+                    quotient = std::numeric_limits<std::int32_t>::min();
+                } else if (divisor != 0) {
+                    quotient = dividend / divisor;
+                    remainder = dividend % divisor;
+                } else {
+                    quotient = dividend < 0 ? 1 : -1;
+                    remainder = dividend;
+                }
+                put32(lo_, i, static_cast<std::uint32_t>(quotient));
+                put32(hi_, i, static_cast<std::uint32_t>(remainder));
+            }
+            break;
+        }
+        case 30: // PEXEW
+            put32(result, 0U, lane32(b, 2U)); put32(result, 1U, lane32(b, 1U));
+            put32(result, 2U, lane32(b, 0U)); put32(result, 3U, lane32(b, 3U));
+            break;
+        case 31: // PROT3W
+            put32(result, 0U, lane32(b, 1U)); put32(result, 1U, lane32(b, 2U));
+            put32(result, 2U, lane32(b, 0U)); put32(result, 3U, lane32(b, 3U));
+            break;
+        default:
+            return EeStepStatus::UnsupportedInstruction;
+        }
+        write_reg128(rd, result);
+        return EeStepStatus::Executed;
+    }
+
+    // MMI3: unsigned word multiply/divide and remaining shuffle operations.
+    if (outer == 0x29U) {
         switch (sub) {
-        case 0: // LW: interleave low words from both accumulator banks
-            put32(result,0,lane32(lo_,0)); put32(result,1,lane32(hi_,0));
-            put32(result,2,lane32(lo_,2)); put32(result,3,lane32(hi_,2));
+        case 0: // PMADDUW
+            update_pair_madduw();
+            break;
+        case 3: // PSRAVW
+            result.lo = sign_extend32(static_cast<std::uint32_t>(lane_s32(b, 0U) >> (lane32(a, 0U) & 31U)));
+            result.hi = sign_extend32(static_cast<std::uint32_t>(lane_s32(b, 2U) >> (lane32(a, 2U) & 31U)));
+            break;
+        case 8: // PMTHI
+            hi_ = a;
+            return EeStepStatus::Executed;
+        case 9: // PMTLO
+            lo_ = a;
+            return EeStepStatus::Executed;
+        case 10: // PINTEH
+            for (unsigned i = 0; i < 4; ++i) {
+                put16(result, i * 2U, lane16(b, i * 2U));
+                put16(result, i * 2U + 1U, lane16(a, i * 2U));
+            }
+            break;
+        case 12: // PMULTUW
+            for (unsigned pair = 0; pair < 2U; ++pair) {
+                const unsigned source_lane = pair * 2U;
+                const std::uint64_t product =
+                    static_cast<std::uint64_t>(lane32(a, source_lane)) *
+                    static_cast<std::uint64_t>(lane32(b, source_lane));
+                put64(lo_, pair, sign_extend32(static_cast<std::uint32_t>(product)));
+                put64(hi_, pair, sign_extend32(static_cast<std::uint32_t>(product >> 32U)));
+                put64(result, pair, product);
+            }
+            break;
+        case 13: // PDIVUW
+            for (unsigned pair = 0; pair < 2U; ++pair) {
+                const unsigned source_lane = pair * 2U;
+                std::uint64_t quotient = 0, remainder = 0;
+                unsigned_div32(lane32(a, source_lane), lane32(b, source_lane), quotient, remainder);
+                put64(lo_, pair, quotient);
+                put64(hi_, pair, remainder);
+            }
+            break;
+        case 14: // PCPYUD
+            result = {a.hi, b.hi};
+            break;
+        case 18: // POR
+            result = {a.lo | b.lo, a.hi | b.hi};
+            break;
+        case 19: // PNOR
+            result = {~(a.lo | b.lo), ~(a.hi | b.hi)};
+            break;
+        case 26: // PEXCH
+            for (unsigned i = 0; i < 8; ++i) {
+                const unsigned source = (i == 1U || i == 5U) ? i + 1U :
+                                        (i == 2U || i == 6U) ? i - 1U : i;
+                put16(result, i, lane16(b, source));
+            }
+            break;
+        case 27: // PCPYH: repeat Rt halfword 0 in low 64, halfword 4 in high 64.
+            for (unsigned i = 0; i < 4; ++i) {
+                put16(result, i, lane16(b, 0U));
+                put16(result, i + 4U, lane16(b, 4U));
+            }
+            break;
+        case 30: // PEXCW
+            put32(result, 0U, lane32(b, 0U)); put32(result, 1U, lane32(b, 2U));
+            put32(result, 2U, lane32(b, 1U)); put32(result, 3U, lane32(b, 3U));
+            break;
+        default:
+            return EeStepStatus::UnsupportedInstruction;
+        }
+        write_reg128(rd, result);
+        return EeStepStatus::Executed;
+    }
+
+    // HI/LO packed transfer and immediate packed shifts.
+    if (outer == 0x30U) { // PMFHL
+        switch (sub) {
+        case 0: // LW
+            put32(result, 0U, lane32(lo_, 0U)); put32(result, 1U, lane32(hi_, 0U));
+            put32(result, 2U, lane32(lo_, 2U)); put32(result, 3U, lane32(hi_, 2U));
             break;
         case 1: // UW
-            put32(result,0,lane32(lo_,1)); put32(result,1,lane32(hi_,1));
-            put32(result,2,lane32(lo_,3)); put32(result,3,lane32(hi_,3));
+            put32(result, 0U, lane32(lo_, 1U)); put32(result, 1U, lane32(hi_, 1U));
+            put32(result, 2U, lane32(lo_, 3U)); put32(result, 3U, lane32(hi_, 3U));
             break;
-        default: return EeStepStatus::UnsupportedInstruction;
+        case 2: { // SLW: clamp signed 64-bit HI:LO words into signed 32-bit values.
+            const std::uint64_t raw0 = (static_cast<std::uint64_t>(lane32(hi_, 0U)) << 32U) | lane32(lo_, 0U);
+            const std::uint64_t raw1 = (static_cast<std::uint64_t>(lane32(hi_, 2U)) << 32U) | lane32(lo_, 2U);
+            const std::int64_t value0 = std::bit_cast<std::int64_t>(raw0);
+            const std::int64_t value1 = std::bit_cast<std::int64_t>(raw1);
+            const std::int32_t clamp0 = value0 > std::numeric_limits<std::int32_t>::max()
+                ? std::numeric_limits<std::int32_t>::max()
+                : value0 < std::numeric_limits<std::int32_t>::min()
+                    ? std::numeric_limits<std::int32_t>::min() : lane_s32(lo_, 0U);
+            const std::int32_t clamp1 = value1 > std::numeric_limits<std::int32_t>::max()
+                ? std::numeric_limits<std::int32_t>::max()
+                : value1 < std::numeric_limits<std::int32_t>::min()
+                    ? std::numeric_limits<std::int32_t>::min() : lane_s32(lo_, 2U);
+            result.lo = sign_extend32(static_cast<std::uint32_t>(clamp0));
+            result.hi = sign_extend32(static_cast<std::uint32_t>(clamp1));
+            break;
         }
-    } else if (outer == 0x31U) { // PMTHL
-        if (sub != 0U) return EeStepStatus::UnsupportedInstruction;
-        put32(lo_,0,lane32(a,0)); put32(hi_,0,lane32(a,1));
-        put32(lo_,2,lane32(a,2)); put32(hi_,2,lane32(a,3));
+        case 3: // LH
+            put16(result, 0U, lane16(lo_, 0U)); put16(result, 1U, lane16(lo_, 2U));
+            put16(result, 2U, lane16(hi_, 0U)); put16(result, 3U, lane16(hi_, 2U));
+            put16(result, 4U, lane16(lo_, 4U)); put16(result, 5U, lane16(lo_, 6U));
+            put16(result, 6U, lane16(hi_, 4U)); put16(result, 7U, lane16(hi_, 6U));
+            break;
+        case 4: // SH
+            put16(result, 0U, clamp_s16(lane_s32(lo_, 0U)));
+            put16(result, 1U, clamp_s16(lane_s32(lo_, 1U)));
+            put16(result, 2U, clamp_s16(lane_s32(hi_, 0U)));
+            put16(result, 3U, clamp_s16(lane_s32(hi_, 1U)));
+            put16(result, 4U, clamp_s16(lane_s32(lo_, 2U)));
+            put16(result, 5U, clamp_s16(lane_s32(lo_, 3U)));
+            put16(result, 6U, clamp_s16(lane_s32(hi_, 2U)));
+            put16(result, 7U, clamp_s16(lane_s32(hi_, 3U)));
+            break;
+        default:
+            return EeStepStatus::UnsupportedInstruction;
+        }
+        write_reg128(rd, result);
         return EeStepStatus::Executed;
-    } else if (outer == 0x34U || outer == 0x36U || outer == 0x37U) { // PSLLH/PSRLH/PSRAH
-        for (unsigned i=0;i<8;++i) {
-            const unsigned shift=sub&15U;
-            const std::uint16_t value=lane16(b,i);
-            if (outer==0x34U) put16(result,i,static_cast<std::uint16_t>(value<<shift));
-            else if (outer==0x36U) put16(result,i,static_cast<std::uint16_t>(value>>shift));
-            else put16(result,i,static_cast<std::uint16_t>(static_cast<std::int16_t>(value)>>shift));
+    }
+    if (outer == 0x31U) { // PMTHL
+        if (sub != 0U) return EeStepStatus::UnsupportedInstruction;
+        put32(lo_, 0U, lane32(a, 0U)); put32(hi_, 0U, lane32(a, 1U));
+        put32(lo_, 2U, lane32(a, 2U)); put32(hi_, 2U, lane32(a, 3U));
+        return EeStepStatus::Executed;
+    }
+    if (outer == 0x34U || outer == 0x36U || outer == 0x37U) {
+        for (unsigned i = 0; i < 8U; ++i) {
+            const unsigned shift = sub & 0xFU;
+            const std::uint16_t value = lane16(b, i);
+            if (outer == 0x34U) put16(result, i, static_cast<std::uint16_t>(value << shift));
+            else if (outer == 0x36U) put16(result, i, static_cast<std::uint16_t>(value >> shift));
+            else put16(result, i, static_cast<std::uint16_t>(lane_s16(b, i) >> shift));
         }
-    } else if (outer == 0x3CU || outer == 0x3EU || outer == 0x3FU) { // PSLLW/PSRLW/PSRAW
-        for (unsigned i=0;i<4;++i) {
-            const unsigned shift=sub&31U;
-            const std::uint32_t value=lane32(b,i);
-            if (outer==0x3CU) put32(result,i,value<<shift);
-            else if (outer==0x3EU) put32(result,i,value>>shift);
-            else put32(result,i,static_cast<std::uint32_t>(static_cast<std::int32_t>(value)>>shift));
+        write_reg128(rd, result);
+        return EeStepStatus::Executed;
+    }
+    if (outer == 0x3CU || outer == 0x3EU || outer == 0x3FU) {
+        for (unsigned i = 0; i < 4U; ++i) {
+            const unsigned shift = sub & 0x1FU;
+            const std::uint32_t value = lane32(b, i);
+            if (outer == 0x3CU) put32(result, i, value << shift);
+            else if (outer == 0x3EU) put32(result, i, value >> shift);
+            else put32(result, i, static_cast<std::uint32_t>(lane_s32(b, i) >> shift));
         }
-    } else {
-        return EeStepStatus::UnsupportedInstruction;
+        write_reg128(rd, result);
+        return EeStepStatus::Executed;
     }
 
-    write_reg128(rd, result);
-    return EeStepStatus::Executed;
+    return EeStepStatus::UnsupportedInstruction;
 }
 
 EeStepStatus EeCpu::execute_memory(Ps2Memory& memory, std::uint32_t instruction,
