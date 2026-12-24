@@ -92,6 +92,12 @@ void VectorUnit::reset() noexcept {
     end_delay_ = 0U;
     micro_cycles_ = 0U;
     micro_running_ = false;
+    m_flag_pending_ = false;
+    q_pipeline_ = {};
+    p_pipeline_ = {};
+    for (auto& lanes : vf_ready_cycles_) lanes.fill(0U);
+    vi_ready_cycles_.fill(0U);
+    xgkick_queue_.clear();
     vf_[0].lane = {0U, 0U, 0U, 0x3F800000U};
     vi_[kRegR] = 0x3F800000U;
     vi_[kRegVpuStat] = 0U;
@@ -119,8 +125,10 @@ const VuVector& VectorUnit::vf(std::uint32_t index) const noexcept {
 
 void VectorUnit::set_vf(std::uint32_t index, const VuVector& value) noexcept {
     index &= 31U;
-    if (index != 0U)
+    if (index != 0U) {
         vf_[index] = value;
+        vf_ready_cycles_[index].fill(0U);
+    }
 }
 
 std::uint16_t VectorUnit::vi(std::uint32_t index) const noexcept {
@@ -129,8 +137,12 @@ std::uint16_t VectorUnit::vi(std::uint32_t index) const noexcept {
 
 void VectorUnit::set_vi(std::uint32_t index, std::uint16_t value) noexcept {
     index &= 31U;
-    if (index != 0U)
+    if (index != 0U) {
         vi_[index] = value;
+        vi_ready_cycles_[index] = 0U;
+        if (index == kRegStatus) status_flags_ = value & 0x0FFFU;
+        if (index == kRegClip) clip_flags_ = value & 0x00FFFFFFU;
+    }
 }
 
 std::uint32_t VectorUnit::control(std::uint32_t index) const noexcept {
@@ -163,8 +175,8 @@ void VectorUnit::set_control(std::uint32_t index, std::uint32_t value) noexcept 
     case kRegR:
         vi_[index] = (value & 0x7FFFFFU) | 0x3F800000U;
         break;
-    case kRegQ: q_ = value; vi_[index] = value; break;
-    case kRegP: p_ = value; vi_[index] = value; break;
+    case kRegQ: q_ = value; vi_[index] = value; q_pipeline_.pending = false; break;
+    case kRegP: p_ = value; vi_[index] = value; p_pipeline_.pending = false; break;
     case kRegFbrst:
         vi_[index] = value & 0x0C0CU;
         if ((value & 0x2U) != 0U) {
@@ -176,6 +188,93 @@ void VectorUnit::set_control(std::uint32_t index, std::uint32_t value) noexcept 
         vi_[index] = value;
         break;
     }
+}
+
+
+void VectorUnit::retire_pipelines() noexcept {
+    if (q_pipeline_.pending && micro_cycles_ >= q_pipeline_.ready_cycle) {
+        q_ = q_pipeline_.value;
+        status_flags_ = (status_flags_ & 0x0FCFU) | (q_pipeline_.status & 0x0C30U);
+        q_pipeline_.pending = false;
+        update_status_mirror();
+    }
+    if (p_pipeline_.pending && micro_cycles_ >= p_pipeline_.ready_cycle) {
+        p_ = p_pipeline_.value;
+        p_pipeline_.pending = false;
+        update_status_mirror();
+    }
+}
+
+void VectorUnit::flush_pipelines() noexcept {
+    if (q_pipeline_.pending) micro_cycles_ = std::max(micro_cycles_, q_pipeline_.ready_cycle);
+    if (p_pipeline_.pending) micro_cycles_ = std::max(micro_cycles_, p_pipeline_.ready_cycle);
+    retire_pipelines();
+}
+
+void VectorUnit::wait_for_q() noexcept {
+    if (q_pipeline_.pending) micro_cycles_ = std::max(micro_cycles_, q_pipeline_.ready_cycle);
+    retire_pipelines();
+}
+
+void VectorUnit::wait_for_p() noexcept {
+    if (p_pipeline_.pending) micro_cycles_ = std::max(micro_cycles_, p_pipeline_.ready_cycle);
+    retire_pipelines();
+}
+
+void VectorUnit::schedule_q_result(std::uint32_t value, std::uint32_t status,
+                                   std::uint32_t latency) noexcept {
+    wait_for_q();
+    q_pipeline_ = {value, status, micro_cycles_ + latency, true};
+}
+
+void VectorUnit::schedule_p_result(std::uint32_t value, std::uint32_t latency) noexcept {
+    wait_for_p();
+    p_pipeline_ = {value, 0U, micro_cycles_ + latency, true};
+}
+
+void VectorUnit::wait_for_vf_read(std::uint32_t reg, std::uint32_t lane_mask) noexcept {
+    reg &= 31U;
+    if (reg == 0U) return;
+    std::uint64_t ready = micro_cycles_;
+    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+        if ((lane_mask & (1U << lane)) != 0U)
+            ready = std::max(ready, vf_ready_cycles_[reg][lane]);
+    if (ready > micro_cycles_) micro_cycles_ = ready - 1U;
+    retire_pipelines();
+}
+
+void VectorUnit::wait_for_vi_read(std::uint32_t reg) noexcept {
+    reg &= 31U;
+    if (reg == 0U) return;
+    if (vi_ready_cycles_[reg] > micro_cycles_)
+        micro_cycles_ = vi_ready_cycles_[reg] - 1U;
+    retire_pipelines();
+}
+
+void VectorUnit::mark_vf_write(std::uint32_t reg, std::uint32_t lane_mask,
+                               std::uint32_t latency) noexcept {
+    reg &= 31U;
+    if (reg == 0U) return;
+    const std::uint64_t ready = micro_cycles_ + latency;
+    for (std::uint32_t lane = 0; lane < 4U; ++lane)
+        if ((lane_mask & (1U << lane)) != 0U)
+            vf_ready_cycles_[reg][lane] = std::max(vf_ready_cycles_[reg][lane], ready);
+}
+
+void VectorUnit::mark_vi_write(std::uint32_t reg, std::uint32_t latency) noexcept {
+    reg &= 31U;
+    if (reg != 0U)
+        vi_ready_cycles_[reg] = std::max(vi_ready_cycles_[reg], micro_cycles_ + latency);
+}
+
+std::uint32_t VectorUnit::xgkick_address() const noexcept {
+    return xgkick_queue_.empty() ? 0U : xgkick_queue_.front();
+}
+
+void VectorUnit::complete_xgkick() noexcept {
+    if (!xgkick_queue_.empty())
+        xgkick_queue_.erase(xgkick_queue_.begin());
+    if (xgkick_queue_.empty()) vi_[kRegVpuStat] &= ~(1U << 12U);
 }
 
 std::uint32_t VectorUnit::reg_lane(std::uint32_t reg, std::uint32_t lane) const noexcept {

@@ -51,6 +51,9 @@ public:
     [[nodiscard]] std::uint32_t mac_flags() const noexcept { return mac_flags_; }
     [[nodiscard]] std::uint32_t status_flags() const noexcept { return status_flags_; }
     [[nodiscard]] std::uint32_t clip_flags() const noexcept { return clip_flags_; }
+    [[nodiscard]] bool xgkick_pending() const noexcept { return !xgkick_queue_.empty(); }
+    [[nodiscard]] std::uint32_t xgkick_address() const noexcept;
+    void complete_xgkick() noexcept;
 
     // COP2 macro-mode arithmetic and integer operations used by the EE.
     [[nodiscard]] VuStepStatus execute_macro(std::uint32_t instruction) noexcept;
@@ -82,6 +85,22 @@ private:
     void update_status_from_mac() noexcept;
     void update_control_pc() noexcept;
     [[nodiscard]] std::uint32_t update_mac_lane(std::uint32_t lane, float value) noexcept;
+    struct ScalarPipeline final {
+        std::uint32_t value{};
+        std::uint32_t status{};
+        std::uint64_t ready_cycle{};
+        bool pending{};
+    };
+    void retire_pipelines() noexcept;
+    void flush_pipelines() noexcept;
+    void wait_for_q() noexcept;
+    void wait_for_p() noexcept;
+    void schedule_q_result(std::uint32_t value, std::uint32_t status, std::uint32_t latency) noexcept;
+    void schedule_p_result(std::uint32_t value, std::uint32_t latency) noexcept;
+    void wait_for_vf_read(std::uint32_t reg, std::uint32_t lane_mask = 0x0FU) noexcept;
+    void wait_for_vi_read(std::uint32_t reg) noexcept;
+    void mark_vf_write(std::uint32_t reg, std::uint32_t lane_mask, std::uint32_t latency) noexcept;
+    void mark_vi_write(std::uint32_t reg, std::uint32_t latency) noexcept;
     [[nodiscard]] std::uint32_t data_mask() const noexcept;
     [[nodiscard]] std::uint32_t program_mask() const noexcept;
 
@@ -108,6 +127,12 @@ private:
     std::uint32_t end_delay_{};
     std::uint64_t micro_cycles_{};
     bool micro_running_{};
+    bool m_flag_pending_{};
+    ScalarPipeline q_pipeline_{};
+    ScalarPipeline p_pipeline_{};
+    std::array<std::array<std::uint64_t, 4>, 32> vf_ready_cycles_{};
+    std::array<std::uint64_t, 32> vi_ready_cycles_{};
+    std::vector<std::uint32_t> xgkick_queue_{};
 };
 
 } // namespace pcsx360
