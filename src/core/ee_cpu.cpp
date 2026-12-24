@@ -896,7 +896,7 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
             const std::int32_t dividend=static_cast<std::int32_t>(lhs);
             const std::int32_t divisor=static_cast<std::int32_t>(rhs);
             if(divisor==0){lo_.lo=sign_extend32(dividend<0?1U:0xFFFFFFFFU);hi_.lo=sign_extend32(static_cast<std::uint32_t>(dividend));}
-            else if(dividend==INT32_MIN && divisor==-1){lo_.lo=sign_extend32(0x80000000U);hi_.lo=0;}
+            else if(dividend==std::numeric_limits<std::int32_t>::min() && divisor==-1){lo_.lo=sign_extend32(0x80000000U);hi_.lo=0;}
             else {lo_.lo=sign_extend32(static_cast<std::uint32_t>(dividend/divisor));hi_.lo=sign_extend32(static_cast<std::uint32_t>(dividend%divisor));}
             return EeStepStatus::Executed;
         }
@@ -910,13 +910,13 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
         case 0x20: case 0x21: { // ADD / ADDU
             const std::uint32_t left=static_cast<std::uint32_t>(lhs), right=static_cast<std::uint32_t>(rhs);
             const std::int64_t sum=static_cast<std::int64_t>(static_cast<std::int32_t>(left))+static_cast<std::int32_t>(right);
-            if(function==0x20U && (sum>std::numeric_limits<std::int32_t>::max() || sum<INT32_MIN)) return exception(EeExceptionCode::Overflow);
+            if(function==0x20U && (sum>std::numeric_limits<std::int32_t>::max() || sum<std::numeric_limits<std::int32_t>::min())) return exception(EeExceptionCode::Overflow);
             write_reg32_sign_extended(rd,static_cast<std::uint32_t>(sum)); return EeStepStatus::Executed;
         }
         case 0x22: case 0x23: { // SUB / SUBU
             const std::uint32_t left=static_cast<std::uint32_t>(lhs), right=static_cast<std::uint32_t>(rhs);
             const std::int64_t difference=static_cast<std::int64_t>(static_cast<std::int32_t>(left))-static_cast<std::int32_t>(right);
-            if(function==0x22U && (difference>INT32_MAX || difference<INT32_MIN)) return exception(EeExceptionCode::Overflow);
+            if(function==0x22U && (difference>INT32_MAX || difference<std::numeric_limits<std::int32_t>::min())) return exception(EeExceptionCode::Overflow);
             write_reg32_sign_extended(rd,static_cast<std::uint32_t>(difference)); return EeStepStatus::Executed;
         }
         case 0x24: write_reg64(rd,lhs&rhs); return EeStepStatus::Executed;
@@ -992,7 +992,7 @@ EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
     }
     case 0x08: case 0x09: { // ADDI / ADDIU
         const std::int64_t sum=static_cast<std::int64_t>(static_cast<std::int32_t>(lhs))+immediate;
-        if(opcode==0x08U && (sum>INT32_MAX || sum<INT32_MIN)) return exception(EeExceptionCode::Overflow);
+        if(opcode==0x08U && (sum>INT32_MAX || sum<std::numeric_limits<std::int32_t>::min())) return exception(EeExceptionCode::Overflow);
         write_reg32_sign_extended(rt,static_cast<std::uint32_t>(sum));
         return EeStepStatus::Executed;
     }
