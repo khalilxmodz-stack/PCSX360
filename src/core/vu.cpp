@@ -57,6 +57,19 @@ std::uint32_t fp_min(std::uint32_t a, std::uint32_t b) noexcept {
                               : std::min(a, b);
 }
 
+
+float vu_ef_atan(float value) noexcept {
+    constexpr float c[9] = {
+        0.999999344348907F, -0.333298563957214F, 0.199465364217758F,
+        -0.139085337519646F, 0.096420042216778F, -0.055909886956215F,
+        0.021861229091883F, -0.004054057877511F, 0.785398185253143F
+    };
+    float result = c[0] * value;
+    for (int power = 3, i = 1; i <= 7; ++i, power += 2)
+        result += c[i] * std::pow(value, static_cast<float>(power));
+    return result + c[8];
+}
+
 std::int32_t sign_extend_11(std::uint32_t value) noexcept {
     value &= 0x7FFU;
     return (value & 0x400U) != 0U ? static_cast<std::int32_t>(value | 0xFFFFF800U)
@@ -672,6 +685,10 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
     const std::uint32_t fsf = (instruction >> 21U) & 3U;
     const std::uint32_t ftf = (instruction >> 23U) & 3U;
 
+    const auto schedule_efu = [&](float value, std::uint32_t latency) {
+        schedule_p_result(normalized_result(value), latency);
+    };
+
     const auto load_vector = [&](std::uint32_t reg, std::uint32_t address) {
         if (reg == 0U) return;
         for (std::uint32_t lane = 0; lane < 4U; ++lane) {
@@ -843,21 +860,22 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 load_vector(ft, indexed_address(is));
                 if (is != 0U) vi_[is] = static_cast<std::uint16_t>(vi_[is] + 1U);
                 return true;
-            case 14U: { // DIV Q,VF[Fs][Fsf]/VF[Ft][Ftf]
+            case 14U: { // DIV Q,VF[Fs][Fsf]/VF[Ft][Ftf] (7-cycle FDIV pipe).
                 const std::uint32_t numerator_bits = reg_lane(fs, fsf);
                 const std::uint32_t denominator_bits = reg_lane(ft, ftf);
                 const float numerator = vu_float(numerator_bits);
                 const float denominator = vu_float(denominator_bits);
-                status_flags_ &= ~0x30U;
+                std::uint32_t next_status = status_flags_ & ~0x30U;
+                std::uint32_t result = 0U;
                 if (denominator == 0.0F) {
-                    status_flags_ |= numerator == 0.0F ? 0x10U : 0x20U;
+                    next_status |= numerator == 0.0F ? 0x10U : 0x20U;
                     const bool negative = ((numerator_bits ^ denominator_bits) & 0x80000000U) != 0U;
-                    q_ = negative ? 0xFF7FFFFFU : 0x7F7FFFFFU;
+                    result = negative ? 0xFF7FFFFFU : 0x7F7FFFFFU;
                 } else {
-                    q_ = normalized_result(numerator / denominator);
+                    result = normalized_result(numerator / denominator);
                 }
-                status_flags_ |= (status_flags_ & 0x30U) << 6U;
-                update_status_mirror();
+                next_status |= (next_status & 0x30U) << 6U;
+                schedule_q_result(result, next_status, 7U);
                 return true;
             }
             case 15U: // MTIR VI[It],VF[Fs][Fsf]
@@ -871,7 +889,8 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                     for (std::uint32_t lane = 0; lane < 4U; ++lane)
                         if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = vi_[kRegR];
                 return true;
-            case 25U: // MFP: copy scalar P to selected VF lanes.
+            case 25U: // MFP waits for the P/EFU pipeline before reading P.
+                wait_for_p();
                 if (ft != 0U)
                     for (std::uint32_t lane = 0; lane < 4U; ++lane)
                         if ((mask & (1U << lane)) != 0U) vf_[ft].lane[lane] = p_;
@@ -879,8 +898,43 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             case 26U: // XTOP
                 if (it != 0U) vi_[it] = vif_top_;
                 return true;
-            case 27U: // XGKICK requires the GIF path and remains unsupported.
-                return false;
+            case 27U: // XGKICK queues an aligned VU1-memory address for the GS/GIF bridge.
+                if (vu1_) {
+                    const std::uint32_t address =
+                        (static_cast<std::uint32_t>(vi_[is]) & 0x03FFU) * 16U;
+                    xgkick_queue_.push_back(address);
+                    vi_[kRegVpuStat] |= 1U << 12U;
+                }
+                return true; // PCSX2 implements the VU0 slot as a no-op.
+            case 28U: { // ESADD P = x*x + y*y + z*z (11 cycles).
+                const float x = vu_float(reg_lane(fs, 0U));
+                const float y = vu_float(reg_lane(fs, 1U));
+                const float z = vu_float(reg_lane(fs, 2U));
+                schedule_efu(x * x + y * y + z * z, 11U);
+                return true;
+            }
+            case 29U: { // EATANxy P (54 cycles).
+                const float x = vu_float(reg_lane(fs, 0U));
+                const float y = vu_float(reg_lane(fs, 1U));
+                schedule_efu(x == 0.0F ? 0.0F : vu_ef_atan(y / x), 54U);
+                return true;
+            }
+            case 30U: { // ESQRT P (12 cycles).
+                float value = vu_float(reg_lane(fs, fsf));
+                if (value >= 0.0F) value = std::sqrt(value);
+                schedule_efu(value, 12U);
+                return true;
+            }
+            case 31U: { // ESIN P, VU polynomial approximation (29 cycles).
+                const float x = vu_float(reg_lane(fs, fsf));
+                constexpr float c[5] = {1.0F, -0.166666567325592F, 0.008333025500178F,
+                                         -0.000198074136279F, 0.000002601886990F};
+                float value = 0.0F;
+                for (int power = 1, i = 0; i < 5; ++i, power += 2)
+                    value += c[i] * std::pow(x, static_cast<float>(power));
+                schedule_efu(value, 29U);
+                return true;
+            }
             default:
                 return false;
             }
@@ -899,15 +953,14 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 store_vector(fs, indexed_address(it));
                 if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vi_[it] + 1U);
                 return true;
-            case 14U: { // SQRT Q,VF[Ft][Ftf]
+            case 14U: { // SQRT Q,VF[Ft][Ftf] (7-cycle FDIV pipe).
                 const std::uint32_t operand_bits = reg_lane(ft, ftf);
                 const float operand = vu_float(operand_bits);
-                status_flags_ &= ~0x30U;
+                std::uint32_t next_status = status_flags_ & ~0x30U;
                 if ((operand_bits & 0x80000000U) != 0U)
-                    status_flags_ |= 0x10U;
-                q_ = normalized_result(std::sqrt(std::fabs(operand)));
-                status_flags_ |= (status_flags_ & 0x30U) << 6U;
-                update_status_mirror();
+                    next_status |= 0x10U;
+                next_status |= (next_status & 0x30U) << 6U;
+                schedule_q_result(normalized_result(std::sqrt(std::fabs(operand))), next_status, 7U);
                 return true;
             }
             case 15U: // MFIR VFt,VI[Is]
@@ -926,6 +979,32 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             case 26U: // XITOP
                 if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vif_itop_ & (vu1_ ? 0x03FFU : 0x00FFU));
                 return true;
+            case 28U: { // ERSADD P = 1/(x*x+y*y+z*z), zero maps to zero.
+                const float x = vu_float(reg_lane(fs, 0U));
+                const float y = vu_float(reg_lane(fs, 1U));
+                const float z = vu_float(reg_lane(fs, 2U));
+                const float sum = x * x + y * y + z * z;
+                schedule_efu(sum == 0.0F ? 0.0F : 1.0F / sum, 18U);
+                return true;
+            }
+            case 29U: { // EATANxz P (54 cycles).
+                const float x = vu_float(reg_lane(fs, 0U));
+                const float z = vu_float(reg_lane(fs, 2U));
+                schedule_efu(x == 0.0F ? 0.0F : vu_ef_atan(z / x), 54U);
+                return true;
+            }
+            case 30U: { // ERSQRT P (18 cycles).
+                float value = vu_float(reg_lane(fs, fsf));
+                if (value >= 0.0F) {
+                    value = std::sqrt(value);
+                    if (value != 0.0F) value = 1.0F / value;
+                }
+                schedule_efu(value, 18U);
+                return true;
+            }
+            case 31U: // EATAN P (54 cycles).
+                schedule_efu(vu_ef_atan(vu_float(reg_lane(fs, fsf))), 54U);
+                return true;
             default:
                 return false;
             }
@@ -935,22 +1014,23 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 if (is != 0U) vi_[is] = static_cast<std::uint16_t>(vi_[is] - 1U);
                 load_vector(ft, indexed_address(is));
                 return true;
-            case 14U: { // RSQRT Q,VF[Fs][Fsf]/sqrt(abs(VF[Ft][Ftf]))
+            case 14U: { // RSQRT Q,VF[Fs][Fsf]/sqrt(abs(VF[Ft][Ftf])) (13 cycles).
                 const std::uint32_t numerator_bits = reg_lane(fs, fsf);
                 const std::uint32_t denominator_bits = reg_lane(ft, ftf);
                 const float numerator = vu_float(numerator_bits);
                 const float operand = vu_float(denominator_bits);
-                status_flags_ &= ~0x30U;
+                std::uint32_t next_status = status_flags_ & ~0x30U;
                 if ((denominator_bits & 0x80000000U) != 0U)
-                    status_flags_ |= 0x10U;
+                    next_status |= 0x10U;
+                std::uint32_t result = 0U;
                 if (operand == 0.0F) {
-                    status_flags_ |= numerator == 0.0F ? 0x10U : 0x20U;
-                    q_ = (numerator_bits & 0x80000000U) | 0x7F7FFFFFU;
+                    next_status |= numerator == 0.0F ? 0x10U : 0x20U;
+                    result = (numerator_bits & 0x80000000U) | 0x7F7FFFFFU;
                 } else {
-                    q_ = normalized_result(numerator / std::sqrt(std::fabs(operand)));
+                    result = normalized_result(numerator / std::sqrt(std::fabs(operand)));
                 }
-                status_flags_ |= (status_flags_ & 0x30U) << 6U;
-                update_status_mirror();
+                next_status |= (next_status & 0x30U) << 6U;
+                schedule_q_result(result, next_status, 13U);
                 return true;
             }
             case 15U: { // ILWR VI[It],(VI[Is])
@@ -967,6 +1047,37 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             case 16U: // RINIT
                 vi_[kRegR] = 0x3F800000U | (reg_lane(fs, fsf) & 0x007FFFFFU);
                 return true;
+            case 28U: { // ELENG P = sqrt(x*x+y*y+z*z) (18 cycles).
+                const float x = vu_float(reg_lane(fs, 0U));
+                const float y = vu_float(reg_lane(fs, 1U));
+                const float z = vu_float(reg_lane(fs, 2U));
+                schedule_efu(std::sqrt(x * x + y * y + z * z), 18U);
+                return true;
+            }
+            case 29U: { // ESUM P = x+y+z+w (12 cycles).
+                float sum = 0.0F;
+                for (std::uint32_t lane = 0; lane < 4U; ++lane)
+                    sum += vu_float(reg_lane(fs, lane));
+                schedule_efu(sum, 12U);
+                return true;
+            }
+            case 30U: { // ERCPR P = 1/VF[Fs][Fsf], zero maps to zero.
+                const float value = vu_float(reg_lane(fs, fsf));
+                schedule_efu(value == 0.0F ? 0.0F : 1.0F / value, 12U);
+                return true;
+            }
+            case 31U: { // EEXP P (44-cycle VU polynomial approximation).
+                const float x = vu_float(reg_lane(fs, fsf));
+                constexpr float c[6] = {0.249998688697815F, 0.031257584691048F,
+                                         0.002591371303424F, 0.000171562001924F,
+                                         0.000005430199963F, 0.000000690600018F};
+                float polynomial = 1.0F;
+                for (int power = 1; power <= 6; ++power)
+                    polynomial += c[power - 1] * std::pow(x, static_cast<float>(power));
+                const float fourth_power = std::pow(polynomial, 4.0F);
+                schedule_efu(fourth_power == 0.0F ? 0.0F : 1.0F / fourth_power, 44U);
+                return true;
+            }
             default:
                 return false;
             }
@@ -976,8 +1087,19 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                 if (it != 0U) vi_[it] = static_cast<std::uint16_t>(vi_[it] - 1U);
                 store_vector(fs, indexed_address(it));
                 return true;
-            case 14U: // WAITQ -- synchronous bring-up Q path has no pending latency.
-            case 30U: // WAITP -- synchronous bring-up P path has no pending latency.
+            case 14U: // WAITQ drains the FDIV pipe.
+                wait_for_q();
+                return true;
+            case 28U: { // ERLENG P = 1/sqrt(x*x+y*y+z*z) (24 cycles).
+                const float x = vu_float(reg_lane(fs, 0U));
+                const float y = vu_float(reg_lane(fs, 1U));
+                const float z = vu_float(reg_lane(fs, 2U));
+                const float length = std::sqrt(x * x + y * y + z * z);
+                schedule_efu(length == 0.0F ? 0.0F : 1.0F / length, 24U);
+                return true;
+            }
+            case 30U: // WAITP drains the EFU pipe.
+                wait_for_p();
                 return true;
             case 15U: // ISWR (VI[Is]),VI[It]
                 for (std::uint32_t lane = 0; lane < 4U; ++lane)
