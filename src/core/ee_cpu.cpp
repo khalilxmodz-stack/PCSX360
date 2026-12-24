@@ -524,6 +524,7 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
     const float source = std::bit_cast<float>(fpr_[fs]);
     const float target = std::bit_cast<float>(fpr_[rt]);
     float result = 0.0F;
+    bool operation_causes_recorded = false;
 
     constexpr std::uint32_t kFpuCauseMask = 0x0003F000U;
     constexpr std::uint32_t kFpuFlagMask = 0x0000007CU;
@@ -568,14 +569,18 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
     case 0x03:
         if (target == 0.0F) {
             const std::uint32_t cause = source == 0.0F ? (1U << 16U) : (1U << 15U);
+            operation_causes_recorded = true;
             if (record_fpu_conditions(cause))
                 return EeStepStatus::ExceptionRaised;
         }
         result = source / target;
         break; // DIV.S
     case 0x04:
-        if (target < 0.0F && record_fpu_conditions(1U << 16U))
-            return EeStepStatus::ExceptionRaised;
+        if (target < 0.0F) {
+            operation_causes_recorded = true;
+            if (record_fpu_conditions(1U << 16U))
+                return EeStepStatus::ExceptionRaised;
+        }
         result = std::sqrt(target);
         break; // SQRT.S
     case 0x05: result = std::fabs(source); break; // ABS.S
@@ -583,10 +588,12 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
     case 0x07: result = -source; break; // NEG.S
     case 0x16: // RSQRT.S = Fs / sqrt(Ft)
         if (target < 0.0F) {
+            operation_causes_recorded = true;
             if (record_fpu_conditions(1U << 16U))
                 return EeStepStatus::ExceptionRaised;
         } else if (target == 0.0F) {
             const std::uint32_t cause = source == 0.0F ? (1U << 16U) : (1U << 15U);
+            operation_causes_recorded = true;
             if (record_fpu_conditions(cause))
                 return EeStepStatus::ExceptionRaised;
         }
@@ -616,6 +623,7 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
         result = function == 0x1CU
             ? fpu_accumulator_ + rounded_product
             : fpu_accumulator_ - rounded_product;
+        operation_causes_recorded = true;
         if (record_fpu_conditions(arithmetic_causes(result, fpu_accumulator_, rounded_product)))
             return EeStepStatus::ExceptionRaised;
         break;
@@ -685,7 +693,8 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
         return EeStepStatus::ExceptionRaised;
     }
 
-    if (record_fpu_conditions(arithmetic_causes(result, source, target)))
+    if (!operation_causes_recorded &&
+        record_fpu_conditions(arithmetic_causes(result, source, target)))
         return EeStepStatus::ExceptionRaised;
     fpr_[fd] = std::bit_cast<std::uint32_t>(result);
     return EeStepStatus::Executed;
