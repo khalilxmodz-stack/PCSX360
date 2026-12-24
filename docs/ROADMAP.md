@@ -24,8 +24,10 @@
 - [x] Add opt-in TLB translation for 48 entries, including ASID/global matching, PageMask pairs, valid/dirty checks and refill/invalid/modification exception paths.
 - [x] Add REGIMM immediate-trap boundary tests, including Trap in a delay slot.
 - [x] Add COP1 FCR31 rounding modes, accumulator operations and initial exception-cause/sticky-flag handling.
-- [ ] Enable TLB translation in the normal guest execution path after BIOS virtual-memory setup is supported.
-- [ ] Expand differential coverage for PageMask sizes, ASID switches, timer timing, FPU NaNs/denormals and all COP1 exception combinations.
+- [x] Enable TLB translation before the normal guest entry path; keep KSEG0/KSEG1 direct-mapped.
+- [ ] Add BIOS ROM loading/mapping and verify the real 0xBFC00000 reset vector.
+- [x] Add source-derived COP0 TLB register/probe and COP1 single-precision differential suites.
+- [ ] Expand coverage for TLBWR replacement edges, timer timing, FPU NaNs/denormals and remaining COP1 exception combinations.
 - [ ] Verify the full core and XEX on the Xbox 360 PowerPC toolchain and hardware.
 
 ## 0.3 — VU and IOP
