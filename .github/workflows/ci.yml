@@ -1,0 +1,108 @@
+name: PCSX360 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pcsx360-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    name: Host core tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout PCSX360
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++
+
+      - name: Configure
+        run: cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-host --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build-host --output-on-failure
+
+  xbox360-xex:
+    name: Xbox 360 native XEX
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout PCSX360
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned Xbox 360 SDK
+        uses: actions/checkout@v4
+        with:
+          repository: openpak/x360-sdk
+          ref: b7a3f352402b76382911729f18c2c4100a34f639
+          path: third_party/x360-sdk
+
+      - name: Install toolchain build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             build-essential cmake ninja-build curl file flex bison             gcc-multilib g++-multilib libgmp-dev libmpfr-dev libmpc-dev             texinfo git wget xz-utils python3
+
+      - name: Restore Xbox 360 cross-toolchain cache
+        id: xsdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/xsdk-gcc
+            ${{ runner.temp }}/xsdk-gcc-work
+          key: xsdk-gcc-15.3.0-newlib-4.6.0-${{ runner.os }}-v1
+
+      - name: Build Xbox 360 PowerPC toolchain
+        if: steps.xsdk-cache.outputs.cache-hit != 'true'
+        env:
+          PREFIX: ${{ runner.temp }}/xsdk-gcc
+          WORK: ${{ runner.temp }}/xsdk-gcc-work
+          JOBS: 2
+        run: bash third_party/x360-sdk/tools/toolchain/build.sh
+
+      - name: Build Xbox 360 SDK runtime
+        env:
+          HOME: ${{ runner.temp }}
+        run: make -C third_party/x360-sdk build/libxsdk.a -j2
+
+      - name: Configure Xbox 360 target
+        env:
+          HOME: ${{ runner.temp }}
+        run: |
+          cmake -S . -B build-xbox360 -G Ninja             -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/third_party/x360-sdk/cmake/xsdk.cmake"             -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build native XEX
+        env:
+          HOME: ${{ runner.temp }}
+        run: cmake --build build-xbox360 --parallel 2
+
+      - name: Verify XEX container
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          image = Path("build-xbox360/pcsx360.xex")
+          data = image.read_bytes()
+          if len(data) < 4 or data[:4] != b"XEX2":
+              raise SystemExit("Output is not an XEX2 image")
+          print(f"Verified {image}: {len(data)} bytes, XEX2 header")
+          PY
+
+      - name: Upload Xbox 360 XEX
+        uses: actions/upload-artifact@v4
+        with:
+          name: pcsx360-xex
+          path: build-xbox360/pcsx360.xex
+          if-no-files-found: error
+          retention-days: 30
