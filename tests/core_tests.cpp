@@ -1030,7 +1030,7 @@ void test_vu_status_clip_rng_and_vif_registers() {
           "VU0 XITOP transfers the low 8-bit VIF ITOP value");
 
     vu0.set_vf(1U, {{0x3F123456U, 0U, 0U, 0U}});
-    check(run_lower(encode_lower(60U, 0U, 1U, 15U, (16U << 6U) | 62U)) ==
+    check(run_lower(encode_lower(60U, 0U, 1U, 0U, (16U << 6U) | 62U)) ==
               pcsx360::VuStepStatus::Executed &&
           (vu0.control(20U) & 0x007FFFFFU) == 0x00123456U,
           "VU RINIT initializes the 23-bit random state from VF");
@@ -1070,6 +1070,25 @@ void test_vu_status_clip_rng_and_vif_registers() {
     check(run_lower(encode_clip(16U, 0x000155U)) ==
               pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
           "VU FCEQ compares CLIP with the 24-bit encoded immediate into VI1");
+    check(run_lower(encode_clip(18U, 0x000100U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
+          "VU FCAND writes VI1 when any selected CLIP bit is set");
+    check(run_lower(encode_clip(19U, 0xFFFFAAU)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
+          "VU FCOR tests whether CLIP OR the immediate fills all 24 bits");
+
+    vu0.set_control(17U, 0x2048U);
+    vu0.set_vi(2U, 0x2048U);
+    check(run_lower(encode_lower(24U, 9U, 2U, 0U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(9U) == 1U,
+          "VU FMEQ compares VI with the 16-bit MAC flag register");
+    vu0.set_vi(2U, 0x000FU);
+    check(run_lower(encode_lower(26U, 10U, 2U, 0U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(10U) == 0x0008U,
+          "VU FMAND combines a VI register with MAC flags");
+    check(run_lower(encode_lower(27U, 11U, 2U, 0U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(11U) == 0x204FU,
+          "VU FMOR combines a VI register with MAC flags");
 }
 
 void test_guest_runner_continues_through_bios_exception_vector() {
