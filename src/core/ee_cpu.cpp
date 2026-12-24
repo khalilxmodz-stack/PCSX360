@@ -138,6 +138,11 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     halted_ = false;
 }
 
+void EeCpu::reset_for_guest_boot(std::uint32_t entry_point) noexcept {
+    reset(entry_point);
+    tlb_translation_enabled_ = true;
+}
+
 std::uint64_t EeCpu::reg(std::size_t index) const noexcept {
     return index < gpr_.size() ? gpr_[index].lo : 0;
 }
@@ -278,7 +283,7 @@ void EeCpu::raise_translation_exception(EeExceptionCode code, std::uint32_t virt
                                          std::uint32_t instruction_pc, bool in_delay_slot,
                                          bool refill) noexcept {
     cp0_[kCp0BadVAddr] = virtual_address;
-    cp0_[10] = (cp0_[10] & 0x000000FFU) | (virtual_address & 0xFFFFE000U);
+    cp0_[10] = (cp0_[10] & 0x00001FFFU) | (virtual_address & 0xFFFFE000U);
     cp0_[4] = (cp0_[4] & 0xFF80000FU) | ((virtual_address >> 9U) & 0x007FFFF0U);
     raise_exception(code, instruction_pc, in_delay_slot, virtual_address, refill);
 }
@@ -352,7 +357,10 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
     const std::uint32_t rd = kRd(instruction);
 
     if (cop_rs == 0U) { // MFC0
-        write_reg32_sign_extended(rt, cp0_[rd]);
+        std::uint32_t value = cp0_[rd];
+        if (rd == 12U)
+            value &= 0xF0C79C1FU; // EE-visible Status bits, matching PCSX2.
+        write_reg32_sign_extended(rt, value);
         return EeStepStatus::Executed;
     }
     if (cop_rs == 4U) { // MTC0
@@ -364,7 +372,9 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
         case 1: // Random is hardware-owned.
         case 8: // BadVAddr is hardware-owned.
             break;
-        case 2: // EntryLo0
+        case 2: // EntryLo0 also carries the EE scratchpad selector in bit 31.
+            cp0_[rd] = value & 0x83FFFFFFU;
+            break;
         case 3: // EntryLo1
             cp0_[rd] = value & 0x03FFFFFFU;
             break;
@@ -397,6 +407,9 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
         case 14: // EPC
             cp0_[14] = value;
             break;
+        case 16: // Config: protect the read-only I/D cache-size fields.
+            cp0_[16] = (value & ~0x00000FC0U) | 0x00000440U;
+            break;
         default:
             cp0_[rd] = value;
             break;
@@ -423,10 +436,12 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
         const std::uint32_t index = cp0_[0] & 0x3FU;
         if (index >= tlb_.size())
             break;
-        cp0_[5] = tlb_[index].page_mask;
-        cp0_[10] = tlb_[index].entry_hi;
-        cp0_[2] = tlb_[index].entry_lo0;
-        cp0_[3] = tlb_[index].entry_lo1;
+        const std::uint32_t page_mask = tlb_[index].page_mask & 0x01FFE000U;
+        const std::uint32_t global = tlb_[index].entry_lo0 & tlb_[index].entry_lo1 & 1U;
+        cp0_[5] = page_mask;
+        cp0_[10] = tlb_[index].entry_hi & ~(page_mask | 0x00001F00U);
+        cp0_[2] = (tlb_[index].entry_lo0 & ~0xFC000001U) | global;
+        cp0_[3] = (tlb_[index].entry_lo1 & ~0x7C000001U) | global;
         return EeStepStatus::Executed;
     }
     case 0x02: // TLBWI
@@ -437,7 +452,7 @@ EeStepStatus EeCpu::execute_cop0(std::uint32_t instruction, std::uint32_t instru
         tlb_[index] = {
             cp0_[5] & 0x01FFE000U,
             cp0_[10] & 0xFFFFE0FFU,
-            cp0_[2] & 0x03FFFFFFU,
+            cp0_[2] & 0x83FFFFFFU,
             cp0_[3] & 0x03FFFFFFU
         };
         return EeStepStatus::Executed;
@@ -487,7 +502,9 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
         return EeStepStatus::Executed;
     }
     if (fmt == 2U) { // CFC1
-        const std::uint32_t value = fs == 31U ? fcr31_ : (fs == 0U ? 0x00002E30U : 0U);
+        const std::uint32_t value = fs >= 16U
+            ? ((fcr31_ & 0x0083C078U) | 0x01000001U)
+            : 0x00002E30U;
         write_reg32_sign_extended(rt, value);
         return EeStepStatus::Executed;
     }
