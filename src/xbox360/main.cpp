@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-int main(int argc, char** argv) {
+int main() {
     xsdk_log_write("================================");
     xsdk_log_write("PCSX360 Xbox 360 BIOS bootstrap");
     xsdk_log_write("Version: 0.2.0-dev");
@@ -13,20 +13,12 @@ int main(int argc, char** argv) {
     xsdk_log_write("BIOS physical ROM: 0x1FC00000");
     xsdk_log_write("BIOS reset vector: 0xBFC00000");
 
-    const bool explicit_path = argc > 1 && argv != nullptr && argv[1] != nullptr;
-    const char* bios_path = explicit_path ? argv[1] : "Hdd:\\PCSX360\\bios.bin";
-
+    // The OpenPak SDK guarantees game:\ as the folder from which the title was launched.
+    const char* bios_path = "game:\\bios.bin";
     pcsx360::Ps2Memory memory;
-    bool bios_loaded = memory.load_bios_file(bios_path);
-    if (!bios_loaded && !explicit_path) {
-        bios_path = "Usb0:\\PCSX360\\bios.bin";
-        bios_loaded = memory.load_bios_file(bios_path);
-    }
-    if (!bios_loaded) {
+    if (!memory.load_bios_file(bios_path)) {
         xsdk_log_write("BIOS load: FAILED");
-        xsdk_log_write("Copy your legally obtained BIOS to Hdd:\\PCSX360\\bios.bin");
-        xsdk_log_write("USB fallback: Usb0:\\PCSX360\\bios.bin");
-        xsdk_log_write("Or pass a BIOS file path as the first launch argument.");
+        xsdk_log_write("Place bios.bin beside pcsx360.xex in the launch folder.");
         return 2;
     }
 
