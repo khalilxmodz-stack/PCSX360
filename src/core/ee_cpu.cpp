@@ -538,7 +538,7 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
             else
                 unsigned_div32(static_cast<std::uint32_t>(a.lo), static_cast<std::uint32_t>(b.lo), lo, hi);
         } else {
-            const std::uint64_t accum = (static_cast<std::uint32_t>(hi) << 32U) |
+            const std::uint64_t accum = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hi)) << 32U) |
                                         static_cast<std::uint32_t>(lo);
             const std::uint64_t product = outer == 0x20U
                 ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(a.lo)) *
@@ -555,7 +555,7 @@ EeStepStatus EeCpu::execute_mmi(std::uint32_t instruction) noexcept {
     }
 
     if (outer == 0x00U || outer == 0x01U) { // MADD / MADDU, bank 0
-        const std::uint64_t accum = (static_cast<std::uint32_t>(hi_.lo) << 32U) |
+        const std::uint64_t accum = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hi_.lo)) << 32U) |
                                     static_cast<std::uint32_t>(lo_.lo);
         const std::uint64_t product = outer == 0x00U
             ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(a.lo)) *
