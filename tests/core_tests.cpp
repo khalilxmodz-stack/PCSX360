@@ -451,6 +451,25 @@ void test_mmi_div1_does_not_write_rd() {
     check(cpu.reg(3U) == 21U, "MULT1 writes its LO1 result to rd");
 }
 
+void test_pdiv_instructions_preserve_rd() {
+    pcsx360::Ps2Memory memory(4096U);
+    const std::uint64_t marker = 0xDEADBEEFCAFEBABEULL;
+    const auto check_preserved = [&](std::uint32_t outer, std::uint32_t sub,
+                                     std::string_view label) {
+        pcsx360::EeCpu cpu;
+        cpu.reset(0U);
+        cpu.set_reg(1U, 17U);
+        cpu.set_reg(2U, 5U);
+        cpu.set_reg(3U, marker);
+        (void)memory.write32(0U, encode_mmi(1U, 2U, 3U, sub, outer));
+        check(cpu.step(memory) == pcsx360::EeStepStatus::Executed, label);
+        check(cpu.reg(3U) == marker, "packed divide operation preserves rd");
+    };
+    check_preserved(0x09U, 13U, "PDIVW executes");
+    check_preserved(0x09U, 29U, "PDIVBW executes");
+    check_preserved(0x29U, 13U, "PDIVUW executes");
+}
+
 void test_cop0_registers_and_exceptions() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -523,6 +542,7 @@ int main() {
     test_mmi_packed_word_operations();
     test_mmi_halfword_accumulator_lane_order();
     test_mmi_div1_does_not_write_rd();
+    test_pdiv_instructions_preserve_rd();
     test_mmi_table_coverage_against_pcsx2_layout();
     test_mmi_semantics_and_lane_order();
     test_missing_r5900_integer_instructions();
