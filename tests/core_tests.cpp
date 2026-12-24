@@ -981,7 +981,7 @@ void test_vu_conversion_flags_and_full_micro_memory() {
     check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
           vu0.q() == 0U && (vu0.control(16U) & 0x830U) == 0U,
           "VU DIV by zero holds Q and D/I status until FDIV retirement");
-    store_le32(conversion_program, 0U, (63U << 25U) | (14U << 6U) | 63U); // WAITQ
+    store_le32(conversion_program, 0U, (60U << 25U) | (14U << 6U) | 63U); // WAITQ
     check(vu0.load_micro_program(conversion_program) &&
           vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
           vu0.q() == 0x7F7FFFFFU && (vu0.control(16U) & 0x830U) == 0x820U &&
@@ -1147,7 +1147,7 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
     check(vu1.load_micro_program(program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed && vu1.p() == 0U,
           "VU1 ESADD schedules P without publishing it before EFU latency");
-    const std::uint32_t waitp = (63U << 25U) | (30U << 6U) | 63U;
+    const std::uint32_t waitp = (60U << 25U) | (30U << 6U) | 63U;
     store_le32(program, 0U, waitp);
     check(vu1.load_micro_program(program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
@@ -1159,15 +1159,15 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
         (60U << 25U) | (29U << 6U) | (1U << 11U) | 60U,
         (60U << 25U) | (30U << 6U) | (1U << 11U) | 60U,
         (60U << 25U) | (31U << 6U) | (1U << 11U) | 60U,
-        (61U << 25U) | (28U << 6U) | (1U << 11U) | 61U,
-        (61U << 25U) | (29U << 6U) | (1U << 11U) | 61U,
-        (61U << 25U) | (30U << 6U) | (1U << 11U) | 61U,
-        (61U << 25U) | (31U << 6U) | (1U << 11U) | 61U,
-        (62U << 25U) | (28U << 6U) | (1U << 11U) | 62U,
-        (62U << 25U) | (29U << 6U) | (1U << 11U) | 62U,
-        (62U << 25U) | (30U << 6U) | (1U << 11U) | 62U,
-        (62U << 25U) | (31U << 6U) | (1U << 11U) | 62U,
-        (63U << 25U) | (28U << 6U) | (1U << 11U) | 63U
+        (60U << 25U) | (28U << 6U) | (1U << 11U) | 61U,
+        (60U << 25U) | (29U << 6U) | (1U << 11U) | 61U,
+        (60U << 25U) | (30U << 6U) | (1U << 11U) | 61U,
+        (60U << 25U) | (31U << 6U) | (1U << 11U) | 61U,
+        (60U << 25U) | (28U << 6U) | (1U << 11U) | 62U,
+        (60U << 25U) | (29U << 6U) | (1U << 11U) | 62U,
+        (60U << 25U) | (30U << 6U) | (1U << 11U) | 62U,
+        (60U << 25U) | (31U << 6U) | (1U << 11U) | 62U,
+        (60U << 25U) | (28U << 6U) | (1U << 11U) | 63U
     }};
     for (const auto instruction : efu_instructions) {
         store_le32(program, 0U, instruction);
