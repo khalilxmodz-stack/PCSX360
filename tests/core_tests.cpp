@@ -604,8 +604,8 @@ void store_le32(std::array<std::uint8_t, 0x500>& image, std::size_t offset,
 void test_bios_rom_mapping_and_boot() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x500> bios{};
-    store_le32(bios, 0x000U, encode_i(0x09U, 0U, 1U, 7U)); // ADDIU r1,r0,7
-    store_le32(bios, 0x004U, 0xFFFFFFFFU);                 // Reserved instruction
+    store_le32(bios, 0x000U, encode_cop0(4U, 1U, pcsx360::EeCpu::kCp0Status)); // MTC0 Status
+    store_le32(bios, 0x004U, 0xFFFFFFFFU); // Reserved instruction after ERL is cleared
     store_le32(bios, 0x200U, encode_i(0x09U, 0U, 3U, 11U));
     store_le32(bios, 0x380U, encode_i(0x09U, 0U, 2U, 9U));
     store_le32(bios, 0x400U, 0x42000018U);                 // ERET
@@ -632,8 +632,10 @@ void test_bios_rom_mapping_and_boot() {
           cpu.cp0(16U) == 0x00000440U && cpu.cp0(15U) == 0x00002E20U &&
           cpu.cp0(1U) == 47U && cpu.cp0(6U) == 0U,
           "BIOS reset initializes EE Status, Config, PRid, Random and Wired");
-    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(1U) == 7U,
-          "EE fetches and executes its first instruction from the real BIOS address");
+    cpu.set_reg(1U, 0x70400000U); // BIOS leaves ERL before normal exception handling.
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          (cpu.cp0(pcsx360::EeCpu::kCp0Status) & (1U << 2U)) == 0U,
+          "EE fetches the reset instruction and clears ERL through MTC0 Status");
     check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
           cpu.last_exception() == pcsx360::EeExceptionCode::ReservedInstruction &&
           cpu.pc() == 0xBFC00380U,
@@ -719,8 +721,8 @@ void test_tlb_asid_switching_and_page_mask_sizes() {
     pcsx360::Ps2Memory memory;
     pcsx360::EeCpu cpu;
     cpu.reset_for_guest_boot(0x80000000U);
-    memory.write32(0x1000U, 0x11112222U);
-    memory.write32(0x2000U, 0x33334444U);
+    (void)memory.write32(0x1000U, 0x11112222U);
+    (void)memory.write32(0x2000U, 0x33334444U);
     std::size_t cursor = 0U;
     auto emit = [&](std::uint32_t instruction) {
         const bool stored = memory.write32(static_cast<std::uint32_t>(cursor), instruction);
@@ -769,9 +771,10 @@ void test_tlb_asid_switching_and_page_mask_sizes() {
         const std::uint32_t page_size = ((page_mask | 0x1FFFU) + 1U) >> 1U;
         const std::uint32_t virtual_base = 0x04000000U;
         const std::uint32_t virtual_address = virtual_base + page_size + 0x40U;
-        constexpr std::uint32_t pfn = 0x800U; // 8 MiB before page-size alignment.
-        const std::uint32_t physical_base = (pfn << 12U) & ~(page_size - 1U);
-        const std::uint32_t physical_address = physical_base + page_size + 0x40U;
+        constexpr std::uint32_t even_pfn = 0x800U; // 8 MiB before page-size alignment.
+        const std::uint32_t odd_pfn = even_pfn + (page_size >> 12U);
+        const std::uint32_t physical_base = (odd_pfn << 12U) & ~(page_size - 1U);
+        const std::uint32_t physical_address = physical_base + 0x40U;
         const std::uint32_t marker = 0xA5000000U | (page_size >> 12U);
         check(memory.write32(physical_address, marker),
               "physical backing word fits in the EE main RAM for each legal PageMask");
@@ -780,8 +783,8 @@ void test_tlb_asid_switching_and_page_mask_sizes() {
         cursor = 0U;
         cpu.set_reg(1U, page_mask);
         cpu.set_reg(2U, virtual_base | 0x34U);
-        cpu.set_reg(3U, (pfn << 6U) | 0x6U);
-        cpu.set_reg(4U, (pfn << 6U) | 0x6U);
+        cpu.set_reg(3U, (even_pfn << 6U) | 0x6U);
+        cpu.set_reg(4U, (odd_pfn << 6U) | 0x6U);
         cpu.set_reg(6U, virtual_address);
         const bool installed =
             emit(encode_cop0(4U, 1U, 5U)) &&
@@ -864,9 +867,11 @@ void test_cp0_count_wrap_timer_and_eret() {
     cpu.reset(0U);
     cpu.set_reg(1U, 0U);
     cpu.set_reg(2U, 0xFFFFFFFFU);
-    memory.write32(0U, encode_cop0(4U, 1U, 11U)); // Compare=0
-    memory.write32(4U, encode_cop0(4U, 2U, 9U));  // Count=FFFFFFFF
+    (void)memory.write32(0U, encode_cop0(4U, 1U, 11U)); // Compare=0
+    (void)memory.write32(4U, encode_cop0(4U, 2U, 9U));  // Count=FFFFFFFF
+    (void)memory.write32(8U, 0U);                      // Next cycle wraps Count.
     check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
           cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
           cpu.cp0(9U) == 0U && (cpu.cp0(13U) & (1U << 15U)) != 0U,
           "Count wraps from FFFFFFFF to zero and asserts the Compare interrupt");
