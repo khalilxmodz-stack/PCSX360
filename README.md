@@ -2,7 +2,7 @@
 
 **PCSX360** is an experimental PlayStation 2 emulator port targeting the original Xbox 360. The intended console deliverable is a native **`.xex`** title.
 
-> **Development status:** early bring-up (0.1.0). The first XEX is a platform/CPU-interpreter smoke-test shell. It is not yet capable of booting a PS2 BIOS or games.
+> **Development status:** early bring-up (0.2.0-dev). The host-tested EE core now has 128-bit GPR state, scalar R5900 instructions, a growing MMI subset, HI/LO banks, COP0/COP1 basics, and exception/interrupt plumbing. The Xbox 360 XEX remains a bring-up title, not a playable PS2 emulator. It is not yet capable of booting a PS2 BIOS or games.
 
 ## Target and toolchain
 
@@ -36,10 +36,14 @@ See [docs/BUILDING.md](docs/BUILDING.md). GitHub Actions builds the pinned SDK t
 
 ## Current implementation
 
-- A small, host-testable EE interpreter subset: integer arithmetic/logic, branches and delay slots, loads/stores, jumps, and BREAK.
-- A 32 MiB little-endian PS2 main-memory model with low-29-bit physical-address aliases.
-- Xbox 360 title entry point and startup diagnostics.
-- Separate host-test and Xbox 360 XEX build paths.
+- A host-testable 128-bit EE register file with 64-bit scalar lanes and 128-bit packed-lane access.
+- R5900 scalar integer arithmetic, shifts, branches/delay slots, multiply/divide, HI/LO and secondary HI1/LO1 banks.
+- A growing MMI subset: packed word/halfword/byte add/subtract, comparisons, saturating operations, packing/extraction, logical operations and vector shifts.
+- COP0 register transfers, status/cause/EPC, Count/Compare basics, TLB register operations/probe state, ERET, and maskable interrupt entry.
+- COP1 single-precision arithmetic, moves, basic comparisons and conversions.
+- Exception entry with EPC, Cause.ExcCode, Cause.BD and BadVAddr handling.
+- A 32 MiB little-endian PS2 main-memory model with aligned 8/16/32/64/128-bit accessors and low-29-bit physical aliases.
+- Expanded instruction-level host tests and a separate Xbox 360 XEX bring-up target.
 - PCSX2 and x360-sdk source revisions pinned as submodules.
 
 This is only the first bring-up slice. Full R5900 128-bit register semantics, MMI, COP0/COP1/COP2, VU0/VU1, IOP, DMA, GS, SPU2, CDVD, BIOS boot, save states, and full PCSX2 integration remain incomplete.
