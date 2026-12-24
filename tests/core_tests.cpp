@@ -487,6 +487,127 @@ void test_jalr_uses_encoded_rd_field() {
     check(cpu.reg(31U) == 8U, "JALR rd=31 writes the instruction-after-delay-slot address");
 }
 
+void test_ee_tlb_translation_and_fault_classes() {
+    pcsx360::Ps2Memory memory(0x10000U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0x80000000U);
+    cpu.set_tlb_translation_enabled(true);
+    cpu.set_reg(1U, 0x0040005AU); // EntryHi: VPN2 0x00400000, ASID 0x5A.
+    cpu.set_reg(2U, 7U);          // EntryLo0: G | V | D, PFN 0.
+    cpu.set_reg(3U, (2U << 6U) | 7U); // EntryLo1: G | V | D, PFN 2.
+    cpu.set_reg(6U, 0x00400000U);
+    (void)memory.write32(0U, encode_cop0(4U, 1U, 10U)); // MTC0 EntryHi
+    (void)memory.write32(4U, encode_cop0(4U, 2U, 2U));  // MTC0 EntryLo0
+    (void)memory.write32(8U, encode_cop0(4U, 3U, 3U));  // MTC0 EntryLo1
+    (void)memory.write32(12U, 0x42000002U);             // TLBWI
+    (void)memory.write32(16U, encode_i(0x23U, 6U, 7U, 0x1234U)); // LW odd page
+    (void)memory.write32(0x2234U, 0x12345678U);
+
+    const auto loaded = cpu.run(memory, 5U);
+    check(loaded.status == pcsx360::EeStepStatus::Executed && loaded.instructions == 5U,
+          "TLBWI installs an entry and virtual load completes");
+    check(cpu.reg(7U) == 0x12345678U,
+          "odd virtual page selects EntryLo1 and translates PFN plus page offset");
+    check(cpu.tlb_translation_enabled(), "EE TLB translation can be enabled for guest execution");
+
+    cpu.reset(0x80000000U);
+    cpu.set_tlb_translation_enabled(true);
+    cpu.set_reg(1U, 0x00800000U);
+    (void)memory.write32(0U, encode_i(0x23U, 1U, 2U, 0U)); // Unmapped LW
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::TlbLoad,
+          "unmapped virtual load raises a TLB-load refill exception");
+    check(cpu.cp0(pcsx360::EeCpu::kCp0BadVAddr) == 0x00800000U &&
+          cpu.cp0(pcsx360::EeCpu::kCp0Epc) == 0x80000000U &&
+          cpu.pc() == 0x80000000U,
+          "TLB refill records BadVAddr and EPC and selects the refill vector");
+    check((cpu.cp0(10U) & 0xFFFFE000U) == 0x00800000U,
+          "TLB refill updates the EntryHi VPN2 field");
+
+    cpu.reset(0x80000000U);
+    cpu.set_tlb_translation_enabled(true);
+    cpu.set_reg(1U, 0x0040005AU);
+    cpu.set_reg(2U, 5U); // G | D, but V=0.
+    cpu.set_reg(3U, 7U);
+    cpu.set_reg(6U, 0x00400000U);
+    (void)memory.write32(0U, encode_cop0(4U, 1U, 10U));
+    (void)memory.write32(4U, encode_cop0(4U, 2U, 2U));
+    (void)memory.write32(8U, encode_cop0(4U, 3U, 3U));
+    (void)memory.write32(12U, 0x42000002U);
+    (void)memory.write32(16U, encode_i(0x23U, 6U, 7U, 0U));
+    (void)cpu.run(memory, 4U);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::TlbLoad &&
+          cpu.pc() == 0x80000180U,
+          "matching invalid TLB entry raises a general TLB-load exception");
+
+    cpu.reset(0x80000000U);
+    cpu.set_tlb_translation_enabled(true);
+    cpu.set_reg(1U, 0x0040005AU);
+    cpu.set_reg(2U, 3U); // G | V, D=0 (read-only page).
+    cpu.set_reg(3U, 7U);
+    cpu.set_reg(6U, 0x00400000U);
+    cpu.set_reg(7U, 0xAABBCCDDU);
+    (void)memory.write32(0U, encode_cop0(4U, 1U, 10U));
+    (void)memory.write32(4U, encode_cop0(4U, 2U, 2U));
+    (void)memory.write32(8U, encode_cop0(4U, 3U, 3U));
+    (void)memory.write32(12U, 0x42000002U);
+    (void)memory.write32(16U, encode_i(0x2BU, 6U, 7U, 0U)); // SW
+    (void)cpu.run(memory, 4U);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::TlbModification,
+          "store to a valid clean TLB page raises TLB Modification");
+    check(cpu.cp0(pcsx360::EeCpu::kCp0BadVAddr) == 0x00400000U,
+          "TLB Modification retains the faulting virtual address");
+}
+
+void test_regimm_immediate_trap_boundaries() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    struct TrapCase { std::uint32_t selector; std::uint64_t value; std::uint16_t imm; bool traps; };
+    constexpr TrapCase cases[] = {
+        {8U, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFU, true},  // TGEI -1 >= -1
+        {8U, 0xFFFFFFFFFFFFFFFEULL, 0xFFFFU, false},
+        {9U, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFU, true}, // TGEIU compares against sign-extended -1
+        {9U, 0xFFFFFFFFFFFFFFFEULL, 0xFFFFU, false},
+        {10U, 0xFFFFFFFFFFFFFFFEULL, 0xFFFFU, true}, // TLTI -2 < -1
+        {10U, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFU, false},
+        {11U, 0xFFFFFFFFFFFFFFFEULL, 0xFFFFU, true}, // TLTIU: unsigned comparison
+        {11U, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFU, false},
+        {12U, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFU, true}, // TEQI
+        {12U, 0U, 0xFFFFU, false},
+        {14U, 0U, 0xFFFFU, true},                    // TNEI
+        {14U, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFU, false},
+    };
+
+    for (const TrapCase& item : cases) {
+        cpu.reset(0U);
+        cpu.set_reg(1U, item.value);
+        (void)memory.write32(0U, encode_i(0x01U, 1U, item.selector, item.imm));
+        const auto status = cpu.step(memory);
+        check((status == pcsx360::EeStepStatus::ExceptionRaised) == item.traps,
+              "REGIMM immediate trap predicate matches signed/unsigned boundary case");
+        if (item.traps)
+            check(cpu.last_exception() == pcsx360::EeExceptionCode::Trap,
+                  "REGIMM immediate trap reports Trap exception code");
+    }
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0xFFFFFFFFFFFFFFFFULL);
+    (void)memory.write32(0U, encode_i(0x01U, 1U, 8U, 0xFFFFU)); // TGEI in delay slot
+    (void)memory.write32(4U, encode_i(0x04U, 0U, 0U, 1U));      // Branch to make next PC delay slot
+    // Swap order: branch first, then Trap instruction in its delay slot.
+    (void)memory.write32(0U, encode_i(0x04U, 0U, 0U, 1U));
+    (void)memory.write32(4U, encode_i(0x01U, 1U, 8U, 0xFFFFU));
+    (void)cpu.step(memory);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::Trap,
+          "REGIMM immediate trap can be raised from a branch delay slot");
+    check(cpu.cp0(pcsx360::EeCpu::kCp0Epc) == 0U &&
+          (cpu.cp0(pcsx360::EeCpu::kCp0Cause) & 0x80000000U) != 0U,
+          "REGIMM delay-slot trap sets EPC to branch PC and Cause.BD");
+}
+
 void test_cop0_registers_and_exceptions() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -566,6 +687,8 @@ int main() {
     test_missing_r5900_integer_instructions();
     test_unaligned_r5900_memory_instructions();
     test_branch_likely_annuls_delay_slot();
+    test_ee_tlb_translation_and_fault_classes();
+    test_regimm_immediate_trap_boundaries();
     test_cop0_registers_and_exceptions();
     test_delay_slot_exception_and_interrupts();
     test_cop1_single_precision();
