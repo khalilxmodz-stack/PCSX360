@@ -49,6 +49,18 @@ std::uint32_t encode_add_s(std::uint32_t fd, std::uint32_t fs, std::uint32_t ft)
            (fs << 11U) | (fd << 6U);
 }
 
+std::uint32_t encode_cop1_operation(std::uint32_t fd, std::uint32_t fs,
+                                       std::uint32_t ft, std::uint32_t function) {
+    return (0x11U << 26U) | (16U << 21U) | (ft << 16U) |
+           (fs << 11U) | (fd << 6U) | function;
+}
+
+std::uint32_t encode_cop1_convert(std::uint32_t fd, std::uint32_t fs,
+                                 std::uint32_t function) {
+    return (0x11U << 26U) | (16U << 21U) | (fs << 11U) |
+           (fd << 6U) | function;
+}
+
 void test_memory_endianness_and_aliases() {
     pcsx360::Ps2Memory memory(1024U);
     check(memory.write32(0x20U, 0x78563412U), "write32 succeeds");
@@ -654,6 +666,56 @@ void test_delay_slot_exception_and_interrupts() {
           "interrupt enters the interrupt exception vector");
 }
 
+void test_cop1_accumulator_rounding_and_exceptions() {
+    pcsx360::Ps2Memory memory(4096U);
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, std::bit_cast<std::uint32_t>(2.5F));
+    cpu.set_reg(2U, std::bit_cast<std::uint32_t>(1.5F));
+    (void)memory.write32(0U, encode_cop1_move(4U, 1U, 1U)); // MTC1 f1=2.5
+    (void)memory.write32(4U, encode_cop1_move(4U, 2U, 2U)); // MTC1 f2=1.5
+    (void)memory.write32(8U, encode_cop1_operation(0U, 1U, 2U, 0x18U)); // ADDA.S
+    (void)memory.write32(12U, encode_cop1_operation(3U, 1U, 2U, 0x1CU)); // MADD.S
+    (void)memory.write32(16U, encode_cop1_operation(4U, 1U, 2U, 0x1DU)); // MSUB.S
+    const auto accumulated = cpu.run(memory, 5U);
+    check(accumulated.instructions == 5U && accumulated.status == pcsx360::EeStepStatus::Executed,
+          "COP1 accumulator and multiply-add sequence executes");
+    check(std::bit_cast<float>(cpu.fpr(3U)) == 7.75F,
+          "MADD.S adds the rounded product to the ADDA.S accumulator");
+    check(std::bit_cast<float>(cpu.fpr(4U)) == 0.25F,
+          "MSUB.S subtracts the product from the unchanged accumulator");
+
+    // CVT.W.S uses FCR31 RM: nearest-even, toward-zero, +infinity, -infinity.
+    for (std::uint32_t mode = 0; mode < 4U; ++mode) {
+        cpu.reset(0U);
+        cpu.set_reg(1U, mode);
+        cpu.set_reg(2U, std::bit_cast<std::uint32_t>(2.5F));
+        (void)memory.write32(0U, encode_cop1_move(6U, 1U, 31U)); // CTC1 fcr31
+        (void)memory.write32(4U, encode_cop1_move(4U, 2U, 1U));  // MTC1 f1
+        (void)memory.write32(8U, encode_cop1_convert(2U, 1U, 0x24U)); // CVT.W.S f2,f1
+        const auto converted = cpu.run(memory, 3U);
+        const std::uint32_t expected = mode == 2U ? 3U : 2U;
+        check(converted.status == pcsx360::EeStepStatus::Executed &&
+              cpu.fpr(2U) == expected,
+              "CVT.W.S follows all four FCR31 rounding modes");
+    }
+
+    cpu.reset(0U);
+    cpu.set_reg(1U, std::bit_cast<std::uint32_t>(1.0F));
+    cpu.set_reg(2U, 1U << 10U); // Enable divide-by-zero exception.
+    (void)memory.write32(0U, encode_cop1_move(4U, 1U, 1U)); // MTC1 f1=1
+    (void)memory.write32(4U, encode_cop1_move(4U, 0U, 2U)); // MTC1 f2=0
+    (void)memory.write32(8U, encode_cop1_move(6U, 2U, 31U)); // CTC1 enable DZ
+    (void)memory.write32(12U, encode_cop1_operation(3U, 1U, 2U, 0x03U)); // DIV.S
+    (void)cpu.run(memory, 3U);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::FloatingPoint,
+          "enabled COP1 divide-by-zero raises Floating Point exception");
+    check((cpu.fcr31() & (1U << 15U)) != 0U &&
+          (cpu.fcr31() & (1U << 5U)) != 0U,
+          "FCR31 records divide-by-zero cause and sticky flag");
+}
+
 void test_cop1_single_precision() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -692,6 +754,7 @@ int main() {
     test_cop0_registers_and_exceptions();
     test_delay_slot_exception_and_interrupts();
     test_cop1_single_precision();
+    test_cop1_accumulator_rounding_and_exceptions();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";
