@@ -52,7 +52,7 @@ The Python oracles are independently expressed from the pinned PCSX2 source and 
 Implemented basics:
 - MFC0/MTC0, Status, Cause, EPC, BadVAddr and Count/Compare register behavior.
 - TLB read/write/probe commands backed by a 48-entry array, with PageMask, EntryHi/EntryLo and ASID-aware matching.
-- Optional virtual-address translation for kuseg/sseg/kseg2, while KSEG0/KSEG1 remain direct-mapped.
+- Virtual-address translation is enabled by `reset_for_guest_boot()` before guest entry for kuseg/sseg/kseg2, while KSEG0/KSEG1 remain direct-mapped. `reset()` remains available for flat host tests.
 - TLB valid/dirty/global checks, TLB-load/store refill versus invalid exceptions, TLB-modification exceptions, and the refill exception vector.
 - CP0 Context/EntryHi/BadVAddr updates on translation exceptions.
 - Count/Compare timer interrupt assertion and a basic Random/Wired replacement counter.
@@ -62,7 +62,7 @@ Implemented basics:
 - Address-load/store exceptions on unaligned or out-of-range memory access.
 
 Still missing:
-- TLB translation currently remains opt-in through set_tlb_translation_enabled(); it must be wired to normal guest execution before BIOS/game boot.
+- Guest execution now starts with TLB translation enabled. The Xbox smoke title exercises KSEG0 under that setting. Real BIOS boot still needs BIOS ROM loading/mapping; the current synthetic bootstrap is not a BIOS implementation.
 - Additional legal PageMask combinations, ASID switching, wired-slot preservation, and TLB corner cases need direct PCSX2 differential tests.
 - Random advances per interpreted instruction and Count advances once per instruction in this bring-up model; exact EE timer/divider timing is not yet modeled.
 - Full CP0 register side effects, interrupt source timing and the EE event scheduler.
@@ -84,6 +84,6 @@ Still missing:
 
 ## Tests
 
-Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, TLB mappings and fault classes, REGIMM immediate traps, MMI table coverage, exceptions, interrupts, and COP1 accumulator/rounding/exception behavior. Five source-derived differential suites plus the core test run under CTest in host CI.
+Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, TLB mappings and fault classes, REGIMM immediate traps, MMI table coverage, exceptions, interrupts, and COP1 accumulator/rounding/exception behavior. Seven source-derived differential suites plus the core test run under CTest in host CI.
 
 The tests are not a complete ISA conformance suite. The next correctness step is to enable translated addressing for the normal guest path, extend TLB/CP0/FPU differential coverage, and add device-memory translation support.
