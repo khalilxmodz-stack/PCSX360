@@ -98,8 +98,8 @@ private:
     [[nodiscard]] bool sub_overflow64(std::uint64_t lhs, std::uint64_t rhs,
                                       std::uint64_t result) const noexcept;
     [[nodiscard]] EeStepStatus execute_mmi(std::uint32_t instruction) noexcept;
-    [[nodiscard]] EeStepStatus execute_cop0(std::uint32_t instruction) noexcept;
-    [[nodiscard]] EeStepStatus execute_cop1(std::uint32_t instruction) noexcept;
+    [[nodiscard]] EeStepStatus execute_cop0(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept;
+    [[nodiscard]] EeStepStatus execute_cop1(std::uint32_t instruction, std::uint32_t instruction_pc, bool in_delay_slot) noexcept;
     [[nodiscard]] EeStepStatus execute_memory(Ps2Memory& memory, std::uint32_t instruction,
                                                std::uint32_t instruction_pc,
                                                bool in_delay_slot) noexcept;
