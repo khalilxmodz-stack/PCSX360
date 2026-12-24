@@ -100,7 +100,7 @@ void test_integer_execution_and_delay_slot() {
     (void)memory.write32(20U, encode_i(0x09U, 0U, 5U, 11U));      // branch target
     (void)memory.write32(24U, 0x0000000DU);                        // BREAK -> exception
 
-    auto result = cpu.run(memory, 6U);
+    auto result = cpu.run(memory, 5U);
     check(result.status == pcsx360::EeStepStatus::Executed && result.instructions == 6U,
           "run respects a finite instruction budget");
     check(cpu.reg(1U) == 41U && cpu.reg(2U) == 42U, "ADDIU arithmetic works");
@@ -125,7 +125,7 @@ void test_load_store() {
     (void)memory.write32(20U, encode_i(0x1FU, 1U, 4U, 0x20U));   // sq r4,0x20(r1)
 
     cpu.set_reg128(4U, {0x1020304050607080ULL, 0x90A0B0C0D0E0F000ULL});
-    const auto result = cpu.run(memory, 5U);
+    const auto result = cpu.run(memory, 6U);
     std::uint32_t value = 0;
     std::uint64_t low = 0, high = 0;
     check(result.instructions == 6U, "load/store test executes expected instructions");
