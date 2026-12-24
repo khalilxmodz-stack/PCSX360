@@ -22,18 +22,27 @@ The interpreter includes a useful but incomplete set of:
 
 Unsupported encodings are routed to the Reserved Instruction exception rather than silently treated as successful instructions.
 
-## Current MMI subset
+## MMI0–MMI3 instruction tables
 
-The implementation covers a subset of MMI0, MMI1, MMI2 and MMI3, including:
-- PADDW/PSUBW, PADDH/PSUBH, PADDB/PSUBB.
-- PCGTW/PCGTH/PCGTB, PCEQW/PCEQH/PCEQB, PMAXW/PMAXH/PMINW.
-- PADDSW/PSUBSW, PADDSH/PSUBSH, PADDSB/PSUBSB.
-- PEXTLW/PEXT LH/PEXT LB, PPACW/PPACH/PPACB, PEXT5/PPAC5.
-- PABSW/PABSH, PADSBH, selected unsigned add/sub operations.
-- PAND/POR/PXOR/PNOR and variable packed word shifts.
-- PMFHI/PMFLO, PMTHI/PMTLO, PMFHL/PMTHL and selected upper-bank multiply/divide operations.
+The interpreter now implements every non-reserved sub-opcode declared by the pinned PCSX2 tables for MMI0, MMI1, MMI2 and MMI3.
 
-This is not the complete PS2 MMI instruction set. Any unimplemented sub-opcode raises Reserved Instruction.
+- **MMI0:** packed word/halfword/byte add, subtract and compare; signed saturation; extraction/packing; PEXT5/PPAC5.
+- **MMI1:** packed absolute value, equality/minimum, signed/unsigned saturation, upper-lane extraction and QFSRV.
+- **MMI2:** multiply-accumulate/subtract, packed shifts, multiply/divide, halfword multiply/accumulate, logical operations and halfword shuffles.
+- **MMI3:** unsigned word multiply/accumulate/divide, HI/LO transfers, packed shifts/shuffles and logical operations.
+
+Reserved table slots raise Reserved Instruction. The implementations use explicit 32-, 16- and 8-bit lanes inside the 128-bit GPR representation.
+
+## Differential tests
+
+The host CI checks out PCSX2 source at commit `a06903e805d0e83612fc38d035aeb565ff3cd3e3`, and validates MMI table positions and implementation symbols against `R5900OpcodeTables.cpp` and `MMI.cpp`.
+
+Two source-derived differential suites are connected to CTest:
+
+1. **MMI data operations:** 48 deterministic operand vectors per operation, including edge values and seeded pseudo-random values. QFSRV also varies the EE SA register across byte shifts.
+2. **HI/LO accumulators:** 48 vectors per operation with independently seeded 128-bit HI and LO state, covering PMADDW/PMSUBW, PMADDH/PMSUBH, PHMADH/PHMSBH, PMADDUW, PMULTW/PMULTUW, PMULTH and PDIVW/PDIVBW/PDIVUW.
+
+The Python oracle is independently expressed from the pinned PCSX2 interpreter source; it is **not** the PCSX2 desktop interpreter compiled and executed as a second binary. This provides reproducible source-derived differential coverage but does not prove full ISA conformance. Scalar R5900 instructions still need their own table-driven differential suite.
 
 ## COP0 and exceptions
 
@@ -66,6 +75,6 @@ Still missing:
 
 ## Tests
 
-Host tests cover register width and preservation, common scalar operations, branch delay slots, LQ/SQ, HI/LO multiply/divide, selected packed instructions, CP0 transfers, overflow and delay-slot exceptions, interrupts, and basic COP1 arithmetic.
+Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, MMI table coverage, exceptions, interrupts, and basic COP1 arithmetic. The two source-derived MMI differential suites run under CTest in host CI.
 
-The tests are not a complete ISA conformance suite. The next correctness step is to compare instruction-by-instruction results with the pinned PCSX2 interpreter for a generated set of operand edge cases.
+The tests are not a complete ISA conformance suite. The next correctness step is a scalar R5900 differential harness, followed by full TLB translation and more exact CP0/COP1 semantics.
