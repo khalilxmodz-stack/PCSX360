@@ -682,6 +682,26 @@ void test_ee_cop2_register_transfers_macro_and_lqc2_sqc2() {
 }
 
 
+
+void test_vu_micro_lowerop_integer_decode() {
+    pcsx360::VectorUnit vu(false);
+    vu.set_vi(1U, 7U);
+    vu.set_vi(2U, 9U);
+    std::array<std::uint8_t, 16> micro{};
+    const std::uint32_t lower_iadd = (60U << 25U) | (2U << 16U) |
+                                     (1U << 11U) | (3U << 6U) | 48U;
+    store_le32(micro, 0U, lower_iadd);
+    store_le32(micro, 4U, 0x40000000U); // E bit, upper NOP.
+    store_le32(micro, 8U, 0U);
+    store_le32(micro, 12U, 0U);
+    check(vu.load_micro_program(micro), "VU LowerOP IADD program loads");
+    const auto first = vu.step_micro();
+    const auto second = vu.step_micro();
+    check(first == pcsx360::VuStepStatus::Executed &&
+          second == pcsx360::VuStepStatus::Ended && vu.vi(3U) == 16U,
+          "VU dispatches IADD using the LowerOP subopcode table, not a primary opcode");
+}
+
 void test_vu_micro_branch_delay_and_immediate_issue() {
     pcsx360::VectorUnit vu(false);
     std::array<std::uint8_t, 48> program{};
@@ -1408,6 +1428,7 @@ int main() {
     test_bios_reset_stub_runs_through_branch_and_jump();
     test_guest_runner_continues_through_bios_exception_vector();
     test_vu_macro_and_micro_execution();
+    test_vu_micro_lowerop_integer_decode();
     test_vu_micro_branch_delay_and_immediate_issue();
     test_ee_bc2_condition_uses_vpu_status_bit();
     test_ee_cop2_register_transfers_macro_and_lqc2_sqc2();
