@@ -593,6 +593,321 @@ void test_ee_tlb_translation_and_fault_classes() {
           "TLB Modification retains the faulting virtual address");
 }
 
+
+
+void store_le32(std::array<std::uint8_t, 0x500>& image, std::size_t offset,
+                std::uint32_t value) {
+    for (unsigned int lane = 0; lane < 4U; ++lane)
+        image[offset + lane] = static_cast<std::uint8_t>(value >> (lane * 8U));
+}
+
+void test_bios_rom_mapping_and_boot() {
+    pcsx360::Ps2Memory memory;
+    std::array<std::uint8_t, 0x500> bios{};
+    store_le32(bios, 0x000U, encode_i(0x09U, 0U, 1U, 7U)); // ADDIU r1,r0,7
+    store_le32(bios, 0x004U, 0xFFFFFFFFU);                 // Reserved instruction
+    store_le32(bios, 0x200U, encode_i(0x09U, 0U, 3U, 11U));
+    store_le32(bios, 0x380U, encode_i(0x09U, 0U, 2U, 9U));
+    store_le32(bios, 0x400U, 0x42000018U);                 // ERET
+    check(memory.load_bios(bios), "user BIOS image is accepted into the ROM window");
+    check(memory.bios_loaded() && memory.bios_size() == bios.size(),
+          "BIOS image size and loaded state are exposed");
+
+    std::uint32_t physical = 0, cached = 0, uncached = 0;
+    check(memory.read32(pcsx360::Ps2Memory::kBiosPhysicalBase, physical) &&
+          memory.read32(0x9FC00000U, cached) &&
+          memory.read32(0xBFC00000U, uncached) &&
+          physical == cached && cached == uncached &&
+          physical == encode_i(0x09U, 0U, 1U, 7U),
+          "BIOS ROM is visible at physical, KSEG0 and KSEG1 aliases");
+    check(!memory.write32(pcsx360::Ps2Memory::kBiosPhysicalBase, 0U) &&
+          !memory.write32(0xBFC00000U, 0U),
+          "BIOS ROM rejects writes through physical and KSEG1 aliases");
+
+    pcsx360::EeCpu cpu;
+    cpu.reset_for_bios_boot();
+    check(cpu.pc() == 0xBFC00000U && cpu.tlb_translation_enabled(),
+          "BIOS reset starts at 0xBFC00000 with address translation enabled");
+    check(cpu.cp0(pcsx360::EeCpu::kCp0Status) == 0x70400004U &&
+          cpu.cp0(16U) == 0x00000440U && cpu.cp0(15U) == 0x00002E20U &&
+          cpu.cp0(1U) == 47U && cpu.cp0(6U) == 0U,
+          "BIOS reset initializes EE Status, Config, PRid, Random and Wired");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(1U) == 7U,
+          "EE fetches and executes its first instruction from the real BIOS address");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::ReservedInstruction &&
+          cpu.pc() == 0xBFC00380U,
+          "BEV general exception redirects execution into the BIOS vector");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(2U) == 9U,
+          "EE fetches and executes an exception-vector instruction from BIOS ROM");
+
+    // A TLB miss from the BIOS uses the bootstrap refill vector at BFC00200.
+    bios.fill(0U);
+    store_le32(bios, 0x000U, encode_i(0x23U, 5U, 4U, 0U)); // LW r4,0(r5)
+    store_le32(bios, 0x200U, encode_i(0x09U, 0U, 3U, 11U));
+    check(memory.load_bios(bios), "replacement BIOS image can be mapped");
+    cpu.reset_for_bios_boot();
+    cpu.set_reg(5U, 0x00800000U);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::TlbLoad &&
+          cpu.pc() == 0xBFC00200U,
+          "BIOS TLB refill exception selects the bootstrap refill vector");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed && cpu.reg(3U) == 11U,
+          "TLB refill handler instruction is fetched from the BIOS ROM");
+}
+
+void test_tlb_all_48_entries_and_register_commands() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu cpu;
+    cpu.reset_for_guest_boot(0x80000000U);
+    std::size_t cursor = 0U;
+    auto emit = [&](std::uint32_t instruction) {
+        if (!memory.write32(static_cast<std::uint32_t>(cursor), instruction)) {
+            check(false, "TLB test instruction is written to RAM");
+            return false;
+        }
+        const auto status = cpu.step(memory);
+        cursor += 4U;
+        if (status != pcsx360::EeStepStatus::Executed)
+            check(false, "TLB test instruction executes without exception");
+        return status == pcsx360::EeStepStatus::Executed;
+    };
+
+    std::array<std::uint32_t, 48> entry_hi{};
+    std::array<std::uint32_t, 48> entry_lo0{};
+    std::array<std::uint32_t, 48> entry_lo1{};
+    for (std::uint32_t index = 0; index < 48U; ++index) {
+        entry_hi[index] = 0x10000000U + (index * 0x2000U) + (index + 1U);
+        entry_lo0[index] = ((0x100U + index * 2U) << 6U) | 0x6U;
+        entry_lo1[index] = ((0x101U + index * 2U) << 6U) | 0x6U;
+        cpu.set_reg(1U, index);
+        cpu.set_reg(2U, entry_hi[index]);
+        cpu.set_reg(3U, entry_lo0[index]);
+        cpu.set_reg(4U, entry_lo1[index]);
+        if (!emit(encode_cop0(4U, 1U, 0U)) ||
+            !emit(encode_cop0(4U, 2U, 10U)) ||
+            !emit(encode_cop0(4U, 3U, 2U)) ||
+            !emit(encode_cop0(4U, 4U, 3U)) ||
+            !emit(0x42000002U)) // TLBWI
+            return;
+    }
+
+    for (std::uint32_t index = 0; index < 48U; ++index) {
+        cpu.set_reg(1U, entry_hi[index]);
+        if (!emit(encode_cop0(4U, 1U, 10U)) || !emit(0x42000008U) ||
+            !emit(encode_cop0(0U, 2U, 0U)))
+            return;
+        check(cpu.reg(2U) == index,
+              "TLBP identifies each of the 48 independently installed TLB slots");
+    }
+
+    for (std::uint32_t index = 0; index < 48U; ++index) {
+        cpu.set_reg(1U, index);
+        if (!emit(encode_cop0(4U, 1U, 0U)) || !emit(0x42000001U) ||
+            !emit(encode_cop0(0U, 2U, 10U)) ||
+            !emit(encode_cop0(0U, 3U, 2U)) ||
+            !emit(encode_cop0(0U, 4U, 3U)))
+            return;
+        check(cpu.reg(2U) == entry_hi[index],
+              "TLBR restores EntryHi for every TLB entry");
+        check(cpu.reg(3U) == entry_lo0[index] && cpu.reg(4U) == entry_lo1[index],
+              "TLBR restores both EntryLo registers for every TLB entry");
+    }
+}
+
+void test_tlb_asid_switching_and_page_mask_sizes() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu cpu;
+    cpu.reset_for_guest_boot(0x80000000U);
+    memory.write32(0x1000U, 0x11112222U);
+    memory.write32(0x2000U, 0x33334444U);
+    std::size_t cursor = 0U;
+    auto emit = [&](std::uint32_t instruction) {
+        const bool stored = memory.write32(static_cast<std::uint32_t>(cursor), instruction);
+        const auto status = stored ? cpu.step(memory) : pcsx360::EeStepStatus::MemoryFault;
+        cursor += 4U;
+        return stored && status == pcsx360::EeStepStatus::Executed;
+    };
+
+    // Two entries share the same VPN but are selected by distinct ASIDs.
+    cpu.set_reg(1U, 0U);
+    cpu.set_reg(2U, 0x00400011U);
+    cpu.set_reg(3U, (1U << 6U) | 0x6U);
+    cpu.set_reg(4U, (1U << 6U) | 0x6U);
+    check(emit(encode_cop0(4U, 1U, 0U)) &&
+          emit(encode_cop0(4U, 2U, 10U)) &&
+          emit(encode_cop0(4U, 3U, 2U)) &&
+          emit(encode_cop0(4U, 4U, 3U)) && emit(0x42000002U),
+          "first ASID-specific mapping is installed");
+    cpu.set_reg(1U, 1U);
+    cpu.set_reg(2U, 0x00400022U);
+    cpu.set_reg(3U, (2U << 6U) | 0x6U);
+    cpu.set_reg(4U, (2U << 6U) | 0x6U);
+    check(emit(encode_cop0(4U, 1U, 0U)) &&
+          emit(encode_cop0(4U, 2U, 10U)) &&
+          emit(encode_cop0(4U, 3U, 2U)) &&
+          emit(encode_cop0(4U, 4U, 3U)) && emit(0x42000002U),
+          "second ASID-specific mapping is installed");
+
+    cpu.set_reg(1U, 0x00400011U);
+    cpu.set_reg(6U, 0x00400000U);
+    check(emit(encode_cop0(4U, 1U, 10U)) &&
+          emit(encode_i(0x23U, 6U, 7U, 0U)),
+          "ASID 0x11 selects its own TLB translation");
+    cpu.set_reg(1U, 0x00400022U);
+    check(emit(encode_cop0(4U, 1U, 10U)) &&
+          emit(encode_i(0x23U, 6U, 8U, 0U)),
+          "ASID 0x22 switches to the second TLB translation");
+    check(cpu.reg(7U) == 0x11112222U && cpu.reg(8U) == 0x33334444U,
+          "ASID switching isolates same-VPN mappings to different physical pages");
+
+    constexpr std::array<std::uint32_t, 7> masks{
+        0x00000000U, 0x00006000U, 0x0001E000U, 0x0007E000U,
+        0x001FE000U, 0x007FE000U, 0x01FFE000U
+    };
+    for (const std::uint32_t page_mask : masks) {
+        const std::uint32_t page_size = ((page_mask | 0x1FFFU) + 1U) >> 1U;
+        const std::uint32_t virtual_base = 0x04000000U;
+        const std::uint32_t virtual_address = virtual_base + page_size + 0x40U;
+        constexpr std::uint32_t pfn = 0x800U; // 8 MiB before page-size alignment.
+        const std::uint32_t physical_base = (pfn << 12U) & ~(page_size - 1U);
+        const std::uint32_t physical_address = physical_base + page_size + 0x40U;
+        const std::uint32_t marker = 0xA5000000U | (page_size >> 12U);
+        check(memory.write32(physical_address, marker),
+              "physical backing word fits in the EE main RAM for each legal PageMask");
+
+        cpu.reset_for_guest_boot(0x80000000U);
+        cursor = 0U;
+        cpu.set_reg(1U, page_mask);
+        cpu.set_reg(2U, virtual_base | 0x34U);
+        cpu.set_reg(3U, (pfn << 6U) | 0x6U);
+        cpu.set_reg(4U, (pfn << 6U) | 0x6U);
+        cpu.set_reg(6U, virtual_address);
+        const bool installed =
+            emit(encode_cop0(4U, 1U, 5U)) &&
+            emit(encode_cop0(4U, 2U, 10U)) &&
+            emit(encode_cop0(4U, 3U, 2U)) &&
+            emit(encode_cop0(4U, 4U, 3U)) &&
+            emit(0x42000002U);
+        const bool loaded = installed && emit(encode_i(0x23U, 6U, 7U, 0U));
+        check(loaded && cpu.reg(7U) == marker,
+              "legal PageMask selects the correct even/odd page and aligned PFN");
+    }
+}
+
+void test_tlb_random_wired_and_tlbwr() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu cpu;
+    cpu.reset_for_guest_boot(0x80000000U);
+    std::size_t cursor = 0U;
+    auto emit = [&](std::uint32_t instruction) {
+        const bool stored = memory.write32(static_cast<std::uint32_t>(cursor), instruction);
+        const auto status = stored ? cpu.step(memory) : pcsx360::EeStepStatus::MemoryFault;
+        cursor += 4U;
+        return stored && status == pcsx360::EeStepStatus::Executed;
+    };
+
+    // Install a wired entry in slot 5, then reserve slots 0 through 15.
+    cpu.set_reg(1U, 5U);
+    cpu.set_reg(2U, 0x22000011U);
+    cpu.set_reg(3U, (0x30U << 6U) | 0x6U);
+    cpu.set_reg(4U, (0x30U << 6U) | 0x6U);
+    check(emit(encode_cop0(4U, 1U, 0U)) &&
+          emit(encode_cop0(4U, 2U, 10U)) &&
+          emit(encode_cop0(4U, 3U, 2U)) &&
+          emit(encode_cop0(4U, 4U, 3U)) && emit(0x42000002U),
+          "pinned TLB entry is installed with TLBWI");
+    cpu.set_reg(1U, 16U);
+    check(emit(encode_cop0(4U, 1U, 6U)) && cpu.cp0(6U) == 16U,
+          "Wired reserves entries 0 through 15 and resets Random to the top slot");
+
+    for (unsigned int i = 0; i < 3U; ++i) {
+        cpu.set_reg(1U, i == 0U ? 0x33000033U :
+                         (i == 1U ? ((0x40U << 6U) | 0x6U) : ((0x40U << 6U) | 0x6U)));
+        const std::uint32_t rd = i == 0U ? 10U : (i == 1U ? 2U : 3U);
+        check(emit(encode_cop0(4U, 1U, rd)),
+              "TLBWR source registers are prepared");
+    }
+    const std::uint32_t expected_random_slot = cpu.cp0(1U) > cpu.cp0(6U)
+        ? cpu.cp0(1U) - 1U : 47U;
+    check(emit(0x42000006U), "TLBWR writes to the Random-selected replacement slot");
+
+    // Probe the replacement and pinned entry after the write.
+    cpu.set_reg(1U, 0x33000033U);
+    check(emit(encode_cop0(4U, 1U, 10U)) &&
+          emit(0x42000008U) &&
+          emit(encode_cop0(0U, 2U, 0U)) &&
+          cpu.reg(2U) == expected_random_slot,
+          "TLBWR installs the mapping selected by the current Random value");
+    cpu.set_reg(1U, 0x22000011U);
+    check(emit(encode_cop0(4U, 1U, 10U)) &&
+          emit(0x42000008U) &&
+          emit(encode_cop0(0U, 2U, 0U)) &&
+          cpu.reg(2U) == 5U,
+          "TLBWR never replaces a slot below Wired");
+
+    bool random_in_range = true;
+    for (unsigned int i = 0; i < 80U; ++i) {
+        if (!emit(0U))
+            return;
+        const std::uint32_t random = cpu.cp0(1U);
+        if (random < 16U || random > 47U)
+            random_in_range = false;
+    }
+    check(random_in_range,
+          "Random cycles only through the interval Wired..47 and wraps at Wired");
+}
+
+void test_cp0_count_wrap_timer_and_eret() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu cpu;
+    cpu.reset(0U);
+    cpu.set_reg(1U, 0U);
+    cpu.set_reg(2U, 0xFFFFFFFFU);
+    memory.write32(0U, encode_cop0(4U, 1U, 11U)); // Compare=0
+    memory.write32(4U, encode_cop0(4U, 2U, 9U));  // Count=FFFFFFFF
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.cp0(9U) == 0U && (cpu.cp0(13U) & (1U << 15U)) != 0U,
+          "Count wraps from FFFFFFFF to zero and asserts the Compare interrupt");
+
+    std::array<std::uint8_t, 0x500> bios{};
+    store_le32(bios, 0x000U, encode_cop0(4U, 1U, 30U)); // MTC0 ErrorEPC
+    store_le32(bios, 0x004U, 0x42000018U);              // ERET
+    check(memory.load_bios(bios), "BIOS image loads for ERL return test");
+    cpu.reset_for_bios_boot();
+    cpu.set_reg(1U, 0x80123400U);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.pc() == 0x80123400U &&
+          (cpu.cp0(12U) & (1U << 2U)) == 0U,
+          "ERET uses ErrorEPC and clears ERL after a power-on reset");
+
+    // Test Count/Compare interrupt entry through the BEV vector and return by EPC.
+    bios.fill(0U);
+    store_le32(bios, 0x000U, encode_cop0(4U, 1U, 12U)); // MTC0 Status
+    store_le32(bios, 0x004U, encode_cop0(4U, 2U, 11U)); // MTC0 Compare
+    store_le32(bios, 0x008U, 0U);                       // NOP: Count reaches Compare
+    store_le32(bios, 0x400U, 0x42000018U);              // ERET at BEV interrupt vector
+    check(memory.load_bios(bios), "BIOS image loads for timer interrupt test");
+    cpu.reset_for_bios_boot();
+    cpu.set_reg(1U, 0x70418001U); // BEV, EIE, IE, IP7 mask; ERL clear.
+    cpu.set_reg(2U, 3U);
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.cp0(9U) == 3U && (cpu.cp0(13U) & (1U << 15U)) != 0U,
+          "Count/Compare asserts timer IP7 at the programmed cycle");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::ExceptionRaised &&
+          cpu.last_exception() == pcsx360::EeExceptionCode::Interrupt &&
+          cpu.pc() == 0xBFC00400U,
+          "BEV timer interrupt enters the PS2 bootstrap interrupt vector");
+    check(cpu.step(memory) == pcsx360::EeStepStatus::Executed &&
+          cpu.pc() == 0xBFC0000CU &&
+          (cpu.cp0(12U) & (1U << 1U)) == 0U,
+          "ERET restores EPC and clears EXL after the BIOS interrupt handler");
+}
+
 void test_guest_boot_enables_tlb_before_kseg_entry() {
     pcsx360::Ps2Memory memory(4096U);
     pcsx360::EeCpu cpu;
@@ -857,6 +1172,11 @@ int main() {
     test_unaligned_r5900_memory_instructions();
     test_branch_likely_annuls_delay_slot();
     test_ee_tlb_translation_and_fault_classes();
+    test_bios_rom_mapping_and_boot();
+    test_tlb_all_48_entries_and_register_commands();
+    test_tlb_asid_switching_and_page_mask_sizes();
+    test_tlb_random_wired_and_tlbwr();
+    test_cp0_count_wrap_timer_and_eret();
     test_guest_boot_enables_tlb_before_kseg_entry();
     test_regimm_immediate_trap_boundaries();
     test_cop0_registers_and_exceptions();
