@@ -35,8 +35,10 @@
 
 ## 0.3 — VU and IOP
 
-- [x] Establish VU0/VU1 register files, memory sizes, initial VU0 COP2 macro arithmetic and shared micro interpreter with E-bit, branch delay, VI arithmetic and LQ/SQ primitives.
-- [ ] Complete the VU upper/lower opcode tables, flags, interlocks and pipeline timing for VU0/VU1.
+- [x] Establish VU0/VU1 register files, independent memory sizes, VU0 COP2 transfers, shared dual-issue interpreter, E-bit, branch delay, VI arithmetic and vector/indexed memory primitives.
+- [x] Add source-table-driven upper arithmetic and special-op decoding, ITOF/FTOI conversions, MAC flags, STATUS sticky bits, CLIP operations and Q divide/sqrt exception flags.
+- [x] Add lower STATUS/CLIP flag operations, R LFSR random instructions, XTOP/XITOP VIF index transfers and direct microcode RAM read/write with physical VU0/VU1 PC wrapping.
+- [ ] Complete remaining lower EFU/XGKICK operations, M/D/T instruction controls, VI/VF interlocks, pipeline stalls and cycle-accurate VU0/VU1 timing.
 - [ ] IOP R3000A interpreter.
 - [ ] DMA channels, GIF/VIF and SIF transfers.
 

@@ -34,6 +34,8 @@ public:
 
     void reset() noexcept;
     [[nodiscard]] bool is_vu1() const noexcept { return vu1_; }
+    void set_vif_top(std::uint16_t value) noexcept { vif_top_ = value; }
+    void set_vif_itop(std::uint16_t value) noexcept { vif_itop_ = value; }
     [[nodiscard]] std::size_t data_memory_size() const noexcept;
     [[nodiscard]] std::size_t program_memory_size() const noexcept;
 
@@ -56,6 +58,8 @@ public:
     // Load and execute 64-bit VU microinstructions (lower word, upper word).
     [[nodiscard]] bool load_micro_program(std::span<const std::uint8_t> bytes,
                                           std::uint32_t start_pc = 0U) noexcept;
+    [[nodiscard]] bool read_micro32(std::uint32_t address, std::uint32_t& value) const noexcept;
+    [[nodiscard]] bool write_micro32(std::uint32_t address, std::uint32_t value) noexcept;
     void start_micro(std::uint32_t start_pc = 0U) noexcept;
     [[nodiscard]] VuStepStatus step_micro() noexcept;
     [[nodiscard]] std::size_t run_micro(std::size_t instruction_budget) noexcept;
@@ -75,7 +79,9 @@ private:
     [[nodiscard]] bool execute_lower(std::uint32_t instruction) noexcept;
     [[nodiscard]] bool execute_upper_op(std::uint32_t instruction, std::uint32_t op) noexcept;
     void update_status_mirror() noexcept;
+    void update_status_from_mac() noexcept;
     void update_control_pc() noexcept;
+    [[nodiscard]] std::uint32_t update_mac_lane(std::uint32_t lane, float value) noexcept;
     [[nodiscard]] std::uint32_t data_mask() const noexcept;
     [[nodiscard]] std::uint32_t program_mask() const noexcept;
 
@@ -85,12 +91,15 @@ private:
     VuVector acc_{};
     std::uint32_t q_{};
     std::uint32_t p_{};
+    std::uint16_t vif_top_{};
+    std::uint16_t vif_itop_{};
     std::uint32_t mac_flags_{};
     std::uint32_t status_flags_{};
     std::uint32_t clip_flags_{};
     std::array<std::uint8_t, kVu1DataBytes> data_memory_{};
     std::array<std::uint8_t, kVu1ProgramBytes> program_memory_{};
     std::uint32_t program_bytes_{};
+    bool program_loaded_{};
     std::uint32_t micro_pc_{};
     std::uint32_t branch_delay_{};
     std::uint32_t branch_target_{};

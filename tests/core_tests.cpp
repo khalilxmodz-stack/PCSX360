@@ -933,6 +933,170 @@ void test_vu_macro_and_micro_execution() {
 }
 
 
+
+void test_vu_conversion_flags_and_full_micro_memory() {
+    pcsx360::VectorUnit vu0(false);
+    vu0.set_vf(1U, {{4U, static_cast<std::uint32_t>(-8), 16U, static_cast<std::uint32_t>(-32)}});
+
+    std::array<std::uint8_t, 8> conversion_program{};
+    const std::uint32_t itof0 = 60U | (4U << 6U) | (1U << 11U) |
+                                (2U << 16U) | (15U << 21U);
+    store_le32(conversion_program, 0U, 0U);
+    store_le32(conversion_program, 4U, itof0);
+    check(vu0.load_micro_program(conversion_program), "VU ITOF0 microinstruction loads");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.vf(2U).lane == std::array<std::uint32_t, 4>{
+              0x40800000U, 0xC1000000U, 0x41800000U, 0xC2000000U},
+          "VU ITOF0 writes signed integer lanes as IEEE floats");
+
+    vu0.set_vf(2U, {{0x3FC00000U, 0xC0300000U, 0x40500000U, 0xC0900000U}});
+    const std::uint32_t ftoi4 = 61U | (5U << 6U) | (2U << 11U) |
+                                (3U << 16U) | (15U << 21U);
+    store_le32(conversion_program, 0U, 0U);
+    store_le32(conversion_program, 4U, ftoi4);
+    check(vu0.load_micro_program(conversion_program), "VU FTOI4 microinstruction loads");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.vf(3U).lane == std::array<std::uint32_t, 4>{24U, 0xFFFFFFD4U, 52U, 0xFFFFFFB8U},
+          "VU FTOI4 scales and truncates signed fixed-point values");
+
+    vu0.set_vf(1U, {{0U, 0U, 0x7F7FFFFFU, 0x3F800000U}});
+    vu0.set_vf(2U, {{0U, 0xBF800000U, 0x7F7FFFFFU, 0x3F800000U}});
+    const std::uint32_t vadd = (15U << 21U) | (2U << 16U) | (1U << 11U) |
+                               (3U << 6U) | 40U;
+    check(vu0.execute_macro(vadd) == pcsx360::VuStepStatus::Executed,
+          "VU VADD executes with MAC flag generation");
+    check(vu0.mac_flags() == 0x2048U,
+          "VU MAC flags identify zero, sign and overflow by X/Y/Z lane");
+    check((vu0.control(16U) & 0x0FFFU) == 0x02CBU,
+          "VU STATUS records current and sticky MAC conditions");
+
+    vu0.reset();
+    const std::uint32_t div = (60U << 25U) | 60U | (14U << 6U) |
+                              (1U << 16U) | (2U << 11U);
+    store_le32(conversion_program, 0U, div);
+    store_le32(conversion_program, 4U, 0U);
+    vu0.set_vf(2U, {{0x3F800000U, 0U, 0U, 0U}});
+    vu0.set_vf(1U, {{0U, 0U, 0U, 0U}});
+    check(vu0.load_micro_program(conversion_program), "VU DIV microinstruction loads");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.q() == 0x7F7FFFFFU && (vu0.control(16U) & 0x830U) == 0x820U,
+          "VU DIV by zero sets Q, D and sticky DS status bits");
+
+    vu0.reset();
+    check(vu0.write_micro32(0x0FF8U, 0U) &&
+          vu0.write_micro32(0x0FFCU, 0x40000000U),
+          "VU0 microcode RAM accepts aligned writes at its final instruction slot");
+    vu0.start_micro(0x0FF8U);
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu0.micro_pc() == 0U,
+          "VU0 micro PC wraps at the physical 4 KiB microcode boundary");
+    check(vu0.step_micro() == pcsx360::VuStepStatus::Ended,
+          "VU0 executes zero-filled microcode after wrapping until E-bit retirement");
+
+    pcsx360::VectorUnit vu1(true);
+    check(vu1.write_micro32(0x3FF8U, 0U) &&
+          vu1.write_micro32(0x3FFCU, 0x40000000U),
+          "VU1 microcode RAM accepts writes at its final 16 KiB instruction slot");
+    vu1.start_micro(0x3FF8U);
+    check(vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.micro_pc() == 0U,
+          "VU1 micro PC wraps at its independent 16 KiB boundary");
+}
+
+
+void test_vu_status_clip_rng_and_vif_registers() {
+    pcsx360::VectorUnit vu0(false);
+    std::array<std::uint8_t, 8> program{};
+
+    const auto encode_lower = [](std::uint32_t op, std::uint32_t ft, std::uint32_t fs,
+                                 std::uint32_t mask, std::uint32_t low = 0U) {
+        return (op << 25U) | ((mask & 15U) << 21U) | ((ft & 31U) << 16U) |
+               ((fs & 31U) << 11U) | (low & 0x7FFU);
+    };
+    const auto run_lower = [&](std::uint32_t lower) {
+        store_le32(program, 0U, lower);
+        store_le32(program, 4U, 0U);
+        check(vu0.load_micro_program(program), "VU lower test instruction loads");
+        return vu0.step_micro();
+    };
+
+    vu0.set_vif_top(0x345U);
+    vu0.set_vif_itop(0x2ABU);
+    check(run_lower(encode_lower(60U, 3U, 0U, 15U, (26U << 6U) | 60U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(3U) == 0x345U,
+          "VU0 XTOP transfers the VIF TOP register into VI");
+    check(run_lower(encode_lower(60U, 4U, 0U, 15U, (26U << 6U) | 61U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(4U) == 0xABU,
+          "VU0 XITOP transfers the low 8-bit VIF ITOP value");
+
+    vu0.set_vf(1U, {{0x3F123456U, 0U, 0U, 0U}});
+    check(run_lower(encode_lower(60U, 0U, 1U, 0U, (16U << 6U) | 62U)) ==
+              pcsx360::VuStepStatus::Executed &&
+          (vu0.control(20U) & 0x007FFFFFU) == 0x00123456U,
+          "VU RINIT initializes the 23-bit random state from VF");
+    const std::uint32_t r_before = vu0.control(20U);
+    check(run_lower(encode_lower(60U, 5U, 0U, 15U, (16U << 6U) | 60U)) ==
+              pcsx360::VuStepStatus::Executed &&
+          vu0.vf(5U).lane == std::array<std::uint32_t,4>{vu0.control(20U),vu0.control(20U),vu0.control(20U),vu0.control(20U)} &&
+          vu0.control(20U) != r_before,
+          "VU RNEXT advances the LFSR and copies the new R value to selected VF lanes");
+
+    const std::uint32_t r_current = vu0.control(20U);
+    check(run_lower(encode_lower(60U, 6U, 0U, 15U, (16U << 6U) | 61U)) ==
+              pcsx360::VuStepStatus::Executed &&
+          vu0.vf(6U).lane == std::array<std::uint32_t,4>{r_current,r_current,r_current,r_current},
+          "VU RGET copies current random state without advancing it");
+
+    vu0.set_control(16U, 0x000000A5U);
+    check(run_lower(encode_lower(22U, 7U, 0U, 0U, 0x005U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(7U) == 0x0005U,
+          "VU FSAND reads the low 12 bits of STATUS with a 12-bit immediate");
+    check(run_lower(encode_lower(23U, 8U, 0U, 0U, 0x010U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(8U) == 0x00B5U,
+          "VU FSOR combines STATUS with an immediate");
+    check(run_lower(encode_lower(21U, 0U, 0U, 0U, 0x040U)) ==
+              pcsx360::VuStepStatus::Executed && (vu0.control(16U) & 0x0FFFU) == 0x075U,
+          "VU FSSET updates STATUS sticky flags and keeps lower flag bits");
+
+    const auto encode_clip = [](std::uint32_t op, std::uint32_t value) {
+        return (op << 25U) | (value & 0x00FFFFFFU);
+    };
+    check(run_lower(encode_clip(17U, 0x000155U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.control(18U) == 0x155U,
+          "VU FCSET updates all 24 CLIP bits");
+    check(run_lower(encode_lower(28U, 1U, 0U, 0U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 0x155U,
+          "VU FCGET returns the lower 12 CLIP bits in VI[It]");
+    check(run_lower(encode_clip(16U, 0x000155U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
+          "VU FCEQ compares CLIP with the 24-bit encoded immediate into VI1");
+    check(run_lower(encode_clip(18U, 0x000100U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
+          "VU FCAND writes VI1 when any selected CLIP bit is set");
+    check(run_lower(encode_clip(19U, 0xFFFFAAU)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(1U) == 1U,
+          "VU FCOR tests whether CLIP OR the immediate fills all 24 bits");
+
+    vu0.set_vf(1U, {{0U, 0U, 0x7F7FFFFFU, 0x3F800000U}});
+    vu0.set_vf(2U, {{0U, 0xBF800000U, 0x7F7FFFFFU, 0x3F800000U}});
+    const std::uint32_t vadd = (15U << 21U) | (2U << 16U) | (1U << 11U) |
+                               (3U << 6U) | 40U;
+    check(vu0.execute_macro(vadd) == pcsx360::VuStepStatus::Executed &&
+          vu0.mac_flags() == 0x2048U,
+          "VU arithmetic produces the MAC flags used by FM instructions");
+    vu0.set_vi(2U, 0x2048U);
+    check(run_lower(encode_lower(24U, 9U, 2U, 0U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(9U) == 1U,
+          "VU FMEQ compares VI with the 16-bit MAC flag register");
+    vu0.set_vi(2U, 0x000FU);
+    check(run_lower(encode_lower(26U, 10U, 2U, 0U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(10U) == 0x0008U,
+          "VU FMAND combines a VI register with MAC flags");
+    check(run_lower(encode_lower(27U, 11U, 2U, 0U, 0U)) ==
+              pcsx360::VuStepStatus::Executed && vu0.vi(11U) == 0x204FU,
+          "VU FMOR combines a VI register with MAC flags");
+}
+
 void test_guest_runner_continues_through_bios_exception_vector() {
     pcsx360::Ps2Memory memory;
     std::array<std::uint8_t, 0x500> bios{};
@@ -972,6 +1136,22 @@ void test_sparse_mmio_aliases_and_early_gs_csr_stub() {
           memory.mmio_registers_used() == 2U &&
           memory.last_mmio_address() == 0x12001000U,
           "MMIO access counters and last-address diagnostics are tracked");
+    check(memory.read32(0x10003C18U, value) && value == 0U &&
+          memory.mmio_unmapped_read_count() == 1U &&
+          memory.last_unmapped_mmio_address() == 0x10003C18U,
+          "unmapped EE MMIO reads preserve open-bus zero and expose diagnostics");
+
+    const std::uint64_t reads_before_qword = memory.mmio_read_count();
+    const std::uint64_t writes_before_qword = memory.mmio_write_count();
+    std::uint64_t qword_low = 0U, qword_high = 0U;
+    check(!memory.write128(0x1000FFF0U, 0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL),
+          "128-bit MMIO writes are rejected before either half is changed");
+    check(!memory.read128(0x1000FFF0U, qword_low, qword_high),
+          "128-bit MMIO reads are rejected as a whole transaction");
+    check(memory.mmio_read_count() == reads_before_qword &&
+          memory.mmio_write_count() == writes_before_qword &&
+          memory.read32(0x1000FFF0U, value) && value == 0U,
+          "rejected qword MMIO transactions have no partial register effects");
     check(!memory.read32(0x10010000U, value),
           "addresses outside the initial EE MMIO aperture still fault");
 }
@@ -1597,6 +1777,8 @@ int main() {
     test_bios_reset_stub_runs_through_branch_and_jump();
     test_guest_runner_continues_through_bios_exception_vector();
     test_vu_macro_and_micro_execution();
+    test_vu_conversion_flags_and_full_micro_memory();
+    test_vu_status_clip_rng_and_vif_registers();
     test_vu_micro_lowerop_integer_decode();
     test_vu_micro_transfer_and_indexed_data_ops();
     test_vu_micro_halfword_memory_and_decrement_addressing();

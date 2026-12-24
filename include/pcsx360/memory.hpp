@@ -33,7 +33,11 @@ public:
     // Sparse MMIO bring-up for early EE/GS BIOS accesses; this is not a device implementation.
     [[nodiscard]] std::uint64_t mmio_read_count() const noexcept;
     [[nodiscard]] std::uint64_t mmio_write_count() const noexcept;
+    [[nodiscard]] std::uint64_t mmio_unmapped_read_count() const noexcept;
+    [[nodiscard]] std::uint64_t mmio_capacity_fault_count() const noexcept;
     [[nodiscard]] std::uint32_t last_mmio_address() const noexcept;
+    [[nodiscard]] std::uint32_t last_unmapped_mmio_address() const noexcept;
+    [[nodiscard]] std::uint32_t last_mmio_capacity_fault_address() const noexcept;
     [[nodiscard]] std::size_t mmio_registers_used() const noexcept;
     [[nodiscard]] bool read8(std::uint32_t address, std::uint8_t& value) const noexcept;
     [[nodiscard]] bool read16(std::uint32_t address, std::uint16_t& value) const noexcept;
@@ -73,7 +77,11 @@ private:
     std::size_t mmio_registers_used_{};
     mutable std::uint64_t mmio_read_count_{};
     std::uint64_t mmio_write_count_{};
+    mutable std::uint64_t mmio_unmapped_read_count_{};
+    std::uint64_t mmio_capacity_fault_count_{};
     mutable std::uint32_t last_mmio_address_{};
+    mutable std::uint32_t last_unmapped_mmio_address_{};
+    std::uint32_t last_mmio_capacity_fault_address_{};
 };
 
 } // namespace pcsx360
