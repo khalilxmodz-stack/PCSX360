@@ -298,8 +298,8 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
         if (madd) result = old_acc + lhs * rhs;
         else if (msub) result = old_acc - lhs * rhs;
         else if (op <= 3U || op == 32U || op == 34U || op == 40U) result = lhs + rhs;
-        else if (op >= 4U && op <= 7U || op == 36U || op == 38U || op == 44U) result = lhs - rhs;
-        else if (op >= 24U && op <= 28U || op == 30U || op == 42U) result = lhs * rhs;
+        else if ((op >= 4U && op <= 7U) || op == 36U || op == 38U || op == 44U) result = lhs - rhs;
+        else if ((op >= 24U && op <= 28U) || op == 30U || op == 42U) result = lhs * rhs;
         else return false;
 
         const std::uint32_t value = normalized_result(result);
