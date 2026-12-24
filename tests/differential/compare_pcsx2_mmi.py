@@ -37,7 +37,7 @@ OPERATIONS = {
         "PADDUH", "PSUBUH", "PEXTUH", "PADDUB", "PSUBUB", "PEXTUB",
     ],
     "MMI2": [
-        "PSLLVW", "PSRLVW", "PMULTW", "PINTH", "PAND", "PXOR",
+        "PSLLVW", "PSRLVW", "PMULTW", "PCPYLD", "PINTH", "PAND", "PXOR",
         "PEXEH", "PREVH", "PMULTH", "PEXEW", "PROT3W",
     ],
     "MMI3": [
@@ -269,6 +269,8 @@ def ref_result(name: str, rs_lo: int, rs_hi: int, rt_lo: int, rt_hi: int) -> tup
         out = [bh[0]] * 4 + [bh[4]] * 4
     elif name == "PEXCW":
         out = [bw[0], bw[2], bw[1], bw[3]]
+    elif name == "PCPYLD":
+        return rt_lo & MASK64, rs_lo & MASK64
     elif name == "PCPYUD":
         return rs_hi & MASK64, rt_hi & MASK64
     else:
