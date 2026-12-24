@@ -1054,7 +1054,7 @@ void test_vu_status_clip_rng_and_vif_registers() {
         std::cerr << "DEBUG FSAND ins=" << std::hex << fsand_instruction
                   << " op=" << ((fsand_instruction >> 25U) & 0x7FU)
                   << " status=" << vu0.control(16U) << " vi7=" << vu0.vi(7U)
-                  << " step=" << static_cast<unsigned>(fsand_status) << std::dec << '\\n';
+                  << " step=" << static_cast<unsigned>(fsand_status) << std::dec << '\n';
     check(fsand_status ==
               pcsx360::VuStepStatus::Executed && vu0.vi(7U) == 0x0005U,
           "VU FSAND reads the low 12 bits of STATUS with a 12-bit immediate");

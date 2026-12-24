@@ -265,6 +265,11 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
     const std::uint32_t fd = (instruction >> 6U) & 31U;
     const std::uint32_t mask = (instruction >> 21U) & 15U;
 
+    // An empty component mask is a true no-op. It must not clear MAC lanes or
+    // rewrite current STATUS flags when the upper word is the all-zero encoding.
+    if (mask == 0U)
+        return true;
+
     // The R5900 VU upper opcode table defines only slots 0x00-0x2F.
     if (op > 47U)
         return false;
@@ -332,10 +337,8 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
     }
 
     for (std::uint32_t lane = 0; lane < 4U; ++lane) {
-        if ((mask & (1U << lane)) == 0U) {
-            clear_mac_lane(lane);
+        if ((mask & (1U << lane)) == 0U)
             continue;
-        }
 
         const float lhs = vu_float(reg_lane(fs, lane));
         const float rhs = vu_float(broadcast ? scalar : reg_lane(ft, lane));
@@ -426,11 +429,11 @@ bool VectorUnit::execute_upper(std::uint32_t instruction) noexcept {
         return reg_lane(ft, lane);
     };
     const auto accumulate = [&](std::uint32_t mode, std::uint32_t selector) {
+        bool updated = false;
         for (std::uint32_t lane = 0; lane < 4U; ++lane) {
-            if ((mask & (1U << lane)) == 0U) {
-                clear_mac_lane(lane);
+            if ((mask & (1U << lane)) == 0U)
                 continue;
-            }
+            updated = true;
             const float lhs = vu_float(reg_lane(fs, lane));
             const float rhs = vu_float(scalar_for_lane(selector, lane));
             const float old_acc = vu_float(acc_.lane[lane]);
@@ -444,7 +447,8 @@ bool VectorUnit::execute_upper(std::uint32_t instruction) noexcept {
             }
             acc_.lane[lane] = update_mac_lane(lane, result);
         }
-        update_status_from_mac();
+        if (updated)
+            update_status_from_mac();
     };
 
     if (sub <= 3U) {
