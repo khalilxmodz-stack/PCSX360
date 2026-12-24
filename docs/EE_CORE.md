@@ -37,13 +37,15 @@ Reserved table slots raise Reserved Instruction. The implementations use explici
 
 The host CI checks out PCSX2 source at commit `a06903e805d0e83612fc38d035aeb565ff3cd3e3`.
 
-Three source-derived differential suites are connected to CTest:
+Five source-derived differential suites are connected to CTest:
 
 1. **Scalar integer operations:** 58 table-verified R5900 instructions, with 48 deterministic vectors per instruction (2,784 vectors). It compares the result GPR, HI/LO low banks, Cause, EPC and exception outcome for arithmetic, logical, shifts, multiply/divide, overflow, traps, SYSCALL and BREAK.
 2. **MMI data operations:** 48 deterministic operand vectors per operation across MMI0–MMI3, including edge values and seeded pseudo-random values. QFSRV varies the EE SA register across byte shifts.
 3. **HI/LO accumulators:** 48 vectors per operation with independently seeded 128-bit HI and LO state, covering PMADDW/PMSUBW, PMADDH/PMSUBH, PHMADH/PHMSBH, PMADDUW, PMULTW/PMULTUW, PMULTH and PDIVW/PDIVBW/PDIVUW.
+4. **Branch and delay-slot flow:** 48 vectors for each standard branch, branch-likely, REGIMM branch/link form and jump form.
+5. **Memory operations:** 48 vectors for each of 21 byte/halfword/word/doubleword/quadword load/store forms (1,008 vectors), comparing destination GPR halves, all 64 observed RAM bytes, and alignment exception state. The oracle verifies the corresponding implementation functions and opcode table entries in the pinned PCSX2 source.
 
-The Python oracles are independently expressed from the pinned PCSX2 source and table layouts; they are **not** the PCSX2 desktop interpreter compiled and executed as a second binary. These suites provide reproducible source-derived differential coverage, not proof of full ISA conformance. Scalar branch/REGIMM, all memory-operation corner cases, complete COP0/COP1 timing and TLB translation still need their own table-driven differential tests.
+The Python oracles are independently expressed from the pinned PCSX2 source and table layouts; they are **not** the PCSX2 desktop interpreter compiled and executed as a second binary. These suites provide reproducible source-derived differential coverage, not proof of full ISA conformance. These are source-derived Python oracles, not the PCSX2 desktop interpreter compiled and executed as a second binary. Full memory-space/device behavior, complete COP0/COP1 timing and TLB translation still need additional differential coverage.
 
 ## COP0 and exceptions
 
@@ -78,4 +80,4 @@ Still missing:
 
 Host tests cover register width and preservation, scalar arithmetic and memory operations, branch delay slots, LQ/SQ, HI/LO operations, MMI table coverage, exceptions, interrupts, and basic COP1 arithmetic. The two source-derived MMI differential suites run under CTest in host CI.
 
-The tests are not a complete ISA conformance suite. The next correctness step is a scalar R5900 differential harness, followed by full TLB translation and more exact CP0/COP1 semantics.
+The tests are not a complete ISA conformance suite. The next correctness step is full TLB translation and more exact CP0/COP1 semantics, with additional REGIMM immediate-trap edge cases.
