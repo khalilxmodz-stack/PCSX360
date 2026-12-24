@@ -122,6 +122,7 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     tlb_.fill(TlbEntry{});
     fpr_.fill(0);
     fcr31_ = 0x01000001U;
+    fpu_accumulator_ = 0.0F;
     sa_ = 0;
     // Enable the EE, FPU and VU coprocessor access bits for the initial kernel state.
     cp0_[kCp0Status] = kStatusCU0 | kStatusCU1 | kStatusCU2;
@@ -524,27 +525,146 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
     const float target = std::bit_cast<float>(fpr_[rt]);
     float result = 0.0F;
 
+    constexpr std::uint32_t kFpuCauseMask = 0x0003F000U;
+    constexpr std::uint32_t kFpuFlagMask = 0x0000007CU;
+    const auto record_fpu_conditions = [&](std::uint32_t causes) {
+        if (causes == 0U)
+            return false;
+        fcr31_ = (fcr31_ & ~kFpuCauseMask) | (causes & kFpuCauseMask);
+        fcr31_ |= (causes >> 10U) & kFpuFlagMask;
+        const std::uint32_t enabled = (causes >> 5U) & 0x00000F80U;
+        if ((fcr31_ & enabled) != 0U) {
+            raise_exception(EeExceptionCode::FloatingPoint, instruction_pc, in_delay_slot);
+            return true;
+        }
+        return false;
+    };
+    const auto arithmetic_causes = [](float value, float lhs, float rhs) {
+        if (std::isnan(value) && !std::isnan(lhs) && !std::isnan(rhs))
+            return 1U << 16U; // Invalid operation.
+        if (std::isinf(value) && std::isfinite(lhs) && std::isfinite(rhs))
+            return 1U << 14U; // Overflow.
+        return 0U;
+    };
+
+    if (fmt == 20U && function == 0x20U) { // CVT.S.W
+        const std::int32_t integer = static_cast<std::int32_t>(fpr_[fs]);
+        const float converted = static_cast<float>(integer);
+        if (static_cast<double>(converted) != static_cast<double>(integer) &&
+            record_fpu_conditions(1U << 12U))
+            return EeStepStatus::ExceptionRaised;
+        fpr_[fd] = std::bit_cast<std::uint32_t>(converted);
+        return EeStepStatus::Executed;
+    }
+    if (fmt != 16U) {
+        raise_exception(EeExceptionCode::ReservedInstruction, instruction_pc, in_delay_slot);
+        return EeStepStatus::ExceptionRaised;
+    }
+
     switch (function) {
     case 0x00: result = source + target; break; // ADD.S
     case 0x01: result = source - target; break; // SUB.S
     case 0x02: result = source * target; break; // MUL.S
-    case 0x03: result = source / target; break; // DIV.S
-    case 0x04: result = std::sqrt(target); break; // SQRT.S
+    case 0x03:
+        if (target == 0.0F) {
+            const std::uint32_t cause = source == 0.0F ? (1U << 16U) : (1U << 15U);
+            if (record_fpu_conditions(cause))
+                return EeStepStatus::ExceptionRaised;
+        }
+        result = source / target;
+        break; // DIV.S
+    case 0x04:
+        if (target < 0.0F && record_fpu_conditions(1U << 16U))
+            return EeStepStatus::ExceptionRaised;
+        result = std::sqrt(target);
+        break; // SQRT.S
     case 0x05: result = std::fabs(source); break; // ABS.S
     case 0x06: result = source; break; // MOV.S
     case 0x07: result = -source; break; // NEG.S
-    case 0x24: { // CVT.W.S; round toward zero, saturating invalid conversions.
-        std::int32_t integer = 0x80000000;
+    case 0x16: // RSQRT.S = Fs / sqrt(Ft)
+        if (target < 0.0F) {
+            if (record_fpu_conditions(1U << 16U))
+                return EeStepStatus::ExceptionRaised;
+        } else if (target == 0.0F) {
+            const std::uint32_t cause = source == 0.0F ? (1U << 16U) : (1U << 15U);
+            if (record_fpu_conditions(cause))
+                return EeStepStatus::ExceptionRaised;
+        }
+        result = source / std::sqrt(target);
+        break;
+    case 0x18: // ADDA.S
+        result = source + target;
+        if (record_fpu_conditions(arithmetic_causes(result, source, target)))
+            return EeStepStatus::ExceptionRaised;
+        fpu_accumulator_ = result;
+        return EeStepStatus::Executed;
+    case 0x19: // SUBA.S
+        result = source - target;
+        if (record_fpu_conditions(arithmetic_causes(result, source, target)))
+            return EeStepStatus::ExceptionRaised;
+        fpu_accumulator_ = result;
+        return EeStepStatus::Executed;
+    case 0x1A: // MULA.S
+        result = source * target;
+        if (record_fpu_conditions(arithmetic_causes(result, source, target)))
+            return EeStepStatus::ExceptionRaised;
+        fpu_accumulator_ = result;
+        return EeStepStatus::Executed;
+    case 0x1C: // MADD.S; materialize product rounding before the accumulator add.
+    case 0x1D: { // MSUB.S
+        volatile float rounded_product = source * target;
+        result = function == 0x1CU
+            ? fpu_accumulator_ + rounded_product
+            : fpu_accumulator_ - rounded_product;
+        if (record_fpu_conditions(arithmetic_causes(result, fpu_accumulator_, rounded_product)))
+            return EeStepStatus::ExceptionRaised;
+        break;
+    }
+    case 0x1E: // MADDA.S
+    case 0x1F: { // MSUBA.S
+        volatile float rounded_product = source * target;
+        result = function == 0x1EU
+            ? fpu_accumulator_ + rounded_product
+            : fpu_accumulator_ - rounded_product;
+        if (record_fpu_conditions(arithmetic_causes(result, fpu_accumulator_, rounded_product)))
+            return EeStepStatus::ExceptionRaised;
+        fpu_accumulator_ = result;
+        return EeStepStatus::Executed;
+    }
+    case 0x24: { // CVT.W.S; use FCR31's four rounding modes.
+        double rounded = 0.0;
+        switch (fcr31_ & 3U) {
+        case 0: { // nearest, ties to even
+            const double floor_value = std::floor(static_cast<double>(source));
+            const double fraction = static_cast<double>(source) - floor_value;
+            if (fraction < 0.5) rounded = floor_value;
+            else if (fraction > 0.5) rounded = floor_value + 1.0;
+            else rounded = std::fmod(std::fabs(floor_value), 2.0) == 0.0
+                ? floor_value : floor_value + 1.0;
+            break;
+        }
+        case 1: rounded = std::trunc(static_cast<double>(source)); break;
+        case 2: rounded = std::ceil(static_cast<double>(source)); break;
+        default: rounded = std::floor(static_cast<double>(source)); break;
+        }
+        std::int32_t integer = std::numeric_limits<std::int32_t>::min();
         if (std::isfinite(source) &&
-            static_cast<double>(source) <= static_cast<double>(std::numeric_limits<std::int32_t>::max()) &&
-            static_cast<double>(source) >= static_cast<double>(std::numeric_limits<std::int32_t>::min())) {
-            integer = static_cast<std::int32_t>(source);
+            rounded <= static_cast<double>(std::numeric_limits<std::int32_t>::max()) &&
+            rounded >= static_cast<double>(std::numeric_limits<std::int32_t>::min())) {
+            integer = static_cast<std::int32_t>(rounded);
+            if (rounded != static_cast<double>(source) &&
+                record_fpu_conditions(1U << 12U))
+                return EeStepStatus::ExceptionRaised;
+        } else if (record_fpu_conditions(1U << 16U)) {
+            return EeStepStatus::ExceptionRaised;
         }
         fpr_[fd] = static_cast<std::uint32_t>(integer);
         return EeStepStatus::Executed;
     }
+    case 0x28: result = std::fmax(source, target); break; // MAX.S
+    case 0x29: result = std::fmin(source, target); break; // MIN.S
     default:
-        if (function >= 0x30U) { // C.F, C.EQ, C.LT, C.LE (basic ordered predicates)
+        if (function >= 0x30U) { // C.F, C.EQ, C.LT, C.LE
             bool condition = false;
             switch (function & 0x0FU) {
             case 0x0: condition = false; break;
@@ -565,6 +685,8 @@ EeStepStatus EeCpu::execute_cop1(std::uint32_t instruction, std::uint32_t instru
         return EeStepStatus::ExceptionRaised;
     }
 
+    if (record_fpu_conditions(arithmetic_causes(result, source, target)))
+        return EeStepStatus::ExceptionRaised;
     fpr_[fd] = std::bit_cast<std::uint32_t>(result);
     return EeStepStatus::Executed;
 }
