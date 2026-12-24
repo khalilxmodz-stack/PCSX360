@@ -54,6 +54,8 @@ public:
     static constexpr std::uint32_t kCp0BadVAddr = 8;
 
     void reset(std::uint32_t entry_point = 0) noexcept;
+    // Starts guest execution with virtual translation active; KSEG0/KSEG1 remain direct-mapped.
+    void reset_for_guest_boot(std::uint32_t entry_point) noexcept;
     [[nodiscard]] EeStepStatus step(Ps2Memory& memory) noexcept;
     [[nodiscard]] EeRunResult run(Ps2Memory& memory, std::size_t instruction_budget) noexcept;
 
