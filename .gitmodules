@@ -1,0 +1,6 @@
+[submodule "third_party/pcsx2"]
+	path = third_party/pcsx2
+	url = https://github.com/PCSX2/pcsx2.git
+[submodule "third_party/x360-sdk"]
+	path = third_party/x360-sdk
+	url = https://github.com/openpak/x360-sdk.git
