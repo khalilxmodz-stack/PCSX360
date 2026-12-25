@@ -8,13 +8,13 @@ Normal mode uses MADR/QWC. Chain mode implements the common REFE, CNT, NEXT, REF
 
 ## VIF1 command subset
 
-The VIF1 parser buffers partial words/payloads across DMA chunks. It implements DIRECT/DIRECTHL to GIF Path 2, V4_32 UNPACK into VU1 data memory, MPG microprogram uploads, MSCAL/MSCALF/MSCNT, STCYCL, BASE, OFFSET and ITOP. Other UNPACK layouts and compressed formats are intentionally not decoded yet.
+The VIF1 parser buffers partial words/payloads across DMA chunks. It implements DIRECT/DIRECTHL to GIF Path 2, S/V2/V3/V4 UNPACK in 32/16/8-bit component widths, V4_5 expansion, signed/unsigned conversion, MPG microprogram uploads, MSCAL/MSCALF/MSCNT, STCYCL, STMOD, STMASK, STROW/STCOL, BASE/OFFSET/TOPS/ITOP. Compressed UNPACK formats and full VIF interrupt/status timing remain incomplete.
 
 ## GS image upload and texture sampling
 
 The GS consumer accepts BITBLTBUF, TRXPOS, TRXREG and TRXDIR A+D register writes, then consumes IMAGE/IMAGE2 qwords into a 4 MiB local-memory buffer. The first texture formats are PSMCT32 and PSMCT24. TEX0 plus UV coordinates provide nearest-neighbour sampling for triangle/sprite primitives; MODULATE and DECAL are supported as initial texture functions.
 
-The current address calculation uses a linear 32-bit texel layout. The real GS uses page/block/column swizzled layouts and specialized layouts for each PSM, so this is only a deterministic functional slice. CLUT/paletted textures, bilinear filtering, mipmaps, perspective-correct STQ, depth and blending remain outstanding.
+The texture path uses a 4 MiB GS local-memory model with format-specific page/block/column address maps for initial CT32/24/16/16S, T8/T4, Z and high-index views. The source-derived tables are checked against PCSX2's GSTables.cpp. CSM1/CSM2 palette lookup, TEX1 nearest/bilinear sampling, initial alpha/depth tests and blending are implemented in the software GS. The GS is still a deterministic functional slice: CLUT reload/CLD timing, mipmaps, perspective-correct STQ, exact PSM edge cases, dithering, fog and cycle-accurate pixel timing remain incomplete.
 
 
 ## GS local memory, palettes and fragment operations (0.3.0-dev)
