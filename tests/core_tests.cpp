@@ -1881,7 +1881,7 @@ void test_vif1_stcycl_skips_unwritten_destination_vectors() {
           "STCYCL test seeds sequential VU1 destination vectors");
 
     std::array<std::uint8_t, 40> stream{};
-    store_le32(stream, 0U, 0x01020100U); // STCYCL CL=2, WL=1.
+    store_le32(stream, 0U, 0x01000102U); // STCYCL CL=2, WL=1.
     store_le32(stream, 4U, 0x6C020014U); // UNPACK V4_32, NUM=2, address=20.
     for (std::size_t lane = 0U; lane < 4U; ++lane) {
         store_le32(stream, 8U + lane * 4U, static_cast<std::uint32_t>(lane + 1U));
