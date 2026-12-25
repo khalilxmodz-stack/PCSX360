@@ -116,7 +116,20 @@ void VectorUnit::reset() noexcept {
     xgkick_status_ = GifDecodeStatus::InvalidMemory;
     vf_[0].lane = {0U, 0U, 0U, 0x3F800000U};
     vi_[kRegR] = 0x3F800000U;
-    vi_[kRegVpuStat] = 0U;
+    if (vu1_ && vpu_stat_owner_ != nullptr)
+        vpu_stat_register() &= ~(0x0100U | 0x0200U | 0x0400U | (1U << 12U));
+    else
+        vi_[kRegVpuStat] = 0U;
+}
+
+std::uint32_t& VectorUnit::vpu_stat_register() noexcept {
+    return vu1_ && vpu_stat_owner_ != nullptr
+        ? vpu_stat_owner_->vi_[kRegVpuStat] : vi_[kRegVpuStat];
+}
+
+const std::uint32_t& VectorUnit::vpu_stat_register() const noexcept {
+    return vu1_ && vpu_stat_owner_ != nullptr
+        ? vpu_stat_owner_->vi_[kRegVpuStat] : vi_[kRegVpuStat];
 }
 
 std::size_t VectorUnit::data_memory_size() const noexcept {
@@ -148,7 +161,9 @@ void VectorUnit::set_vf(std::uint32_t index, const VuVector& value) noexcept {
 }
 
 std::uint16_t VectorUnit::vi(std::uint32_t index) const noexcept {
-    return static_cast<std::uint16_t>(vi_[index & 31U]);
+    index &= 31U;
+    return static_cast<std::uint16_t>(
+        index == kRegVpuStat ? vpu_stat_register() : vi_[index]);
 }
 
 void VectorUnit::set_vi(std::uint32_t index, std::uint16_t value) noexcept {
@@ -170,7 +185,7 @@ std::uint32_t VectorUnit::control(std::uint32_t index) const noexcept {
     case kRegClip: return clip_flags_;
     case kRegQ: return q_;
     case kRegP: return p_;
-    case kRegVpuStat: return vi_[kRegVpuStat];
+    case kRegVpuStat: return vpu_stat_register();
     default: return vi_[index];
     }
 }
@@ -197,7 +212,7 @@ void VectorUnit::set_control(std::uint32_t index, std::uint32_t value) noexcept 
         vi_[index] = value & 0x0C0CU;
         if ((value & 0x2U) != 0U) {
             micro_running_ = false;
-            vi_[kRegVpuStat] &= ~1U;
+            vpu_stat_register() &= ~(vu1_ ? 0x0100U : 0x0001U);
         }
         break;
     default:
@@ -306,7 +321,7 @@ const GifTransfer* VectorUnit::xgkick_transfer() const noexcept {
 void VectorUnit::complete_xgkick() noexcept {
     if (!xgkick_queue_.empty())
         xgkick_queue_.erase(xgkick_queue_.begin());
-    if (xgkick_queue_.empty()) vi_[kRegVpuStat] &= ~(1U << 12U);
+    if (xgkick_queue_.empty()) vpu_stat_register() &= ~(1U << 12U);
 }
 
 std::uint32_t VectorUnit::reg_lane(std::uint32_t reg, std::uint32_t lane) const noexcept {
@@ -536,7 +551,11 @@ void VectorUnit::start_micro(std::uint32_t start_pc) noexcept {
     end_delay_ = 0U;
     micro_running_ = program_loaded_;
     vi_[kRegTpc] = micro_pc_ >> 3U;
-    vi_[kRegVpuStat] = micro_running_ ? (vi_[kRegVpuStat] | 1U) : (vi_[kRegVpuStat] & ~1U);
+    const std::uint32_t busy_mask = vu1_ ? 0x0100U : 0x0001U;
+    if (micro_running_)
+        vpu_stat_register() |= busy_mask;
+    else
+        vpu_stat_register() &= ~busy_mask;
 }
 
 bool VectorUnit::execute_upper(std::uint32_t instruction) noexcept {
@@ -930,7 +949,7 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                             address, transfer);
                         if (xgkick_status_ == GifDecodeStatus::Complete) {
                             xgkick_queue_.push_back(std::move(transfer));
-                            vi_[kRegVpuStat] |= 1U << 12U;
+                            vpu_stat_register() |= 1U << 12U;
                         }
                     } catch (...) {
                         xgkick_status_ = GifDecodeStatus::ResourceLimit;
@@ -1430,14 +1449,14 @@ VuStepStatus VectorUnit::step_micro() noexcept {
     if ((upper & 0x10000000U) != 0U) {
         const std::uint32_t enable = vu1_ ? 0x0400U : 0x0004U;
         if ((fbrst & enable) != 0U) {
-            vi_[kRegVpuStat] |= vu1_ ? 0x0200U : 0x0002U;
+            vpu_stat_register() |= vu1_ ? 0x0200U : 0x0002U;
             end_delay_ = 1U;
         }
     }
     if ((upper & 0x08000000U) != 0U) {
         const std::uint32_t enable = vu1_ ? 0x0800U : 0x0008U;
         if ((fbrst & enable) != 0U) {
-            vi_[kRegVpuStat] |= vu1_ ? 0x0400U : 0x0004U;
+            vpu_stat_register() |= vu1_ ? 0x0400U : 0x0004U;
             end_delay_ = 1U;
         }
     }
@@ -1586,7 +1605,7 @@ VuStepStatus VectorUnit::step_micro() noexcept {
     if (end_delay_ > 0U && --end_delay_ == 0U) {
         flush_pipelines();
         micro_running_ = false;
-        vi_[kRegVpuStat] &= ~1U;
+        vpu_stat_register() &= ~(vu1_ ? 0x0100U : 0x0001U);
         update_control_pc();
         return VuStepStatus::Ended;
     }

@@ -114,6 +114,10 @@ constexpr std::uint32_t leading_sign_count(std::uint32_t value) {
 
 } // namespace
 
+EeCpu::EeCpu() noexcept {
+    vu1_.set_vpu_stat_owner(&vu0_);
+}
+
 void EeCpu::reset(std::uint32_t entry_point) noexcept {
     gpr_.fill(U128{});
     hi_ = {};

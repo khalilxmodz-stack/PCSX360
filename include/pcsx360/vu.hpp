@@ -34,6 +34,7 @@ public:
     explicit VectorUnit(bool vu1 = false);
 
     void reset() noexcept;
+    void set_vpu_stat_owner(VectorUnit* owner) noexcept { vpu_stat_owner_ = vu1_ ? owner : nullptr; }
     [[nodiscard]] bool is_vu1() const noexcept { return vu1_; }
     void set_vif_top(std::uint16_t value) noexcept { vif_top_ = value; }
     void set_vif_itop(std::uint16_t value) noexcept { vif_itop_ = value; }
@@ -107,9 +108,12 @@ private:
     void mark_vf_write(std::uint32_t reg, std::uint32_t lane_mask, std::uint32_t latency) noexcept;
     void mark_vi_write(std::uint32_t reg, std::uint32_t latency) noexcept;
     [[nodiscard]] std::uint32_t data_mask() const noexcept;
+    [[nodiscard]] std::uint32_t& vpu_stat_register() noexcept;
+    [[nodiscard]] const std::uint32_t& vpu_stat_register() const noexcept;
     [[nodiscard]] std::uint32_t program_mask() const noexcept;
 
     bool vu1_{};
+    VectorUnit* vpu_stat_owner_{};
     std::array<VuVector, 32> vf_{};
     std::array<std::uint32_t, 32> vi_{};
     VuVector acc_{};

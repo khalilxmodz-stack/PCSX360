@@ -50,6 +50,7 @@ struct EeRunResult {
 
 class EeCpu final {
 public:
+    EeCpu() noexcept;
     static constexpr std::uint32_t kCp0Status = 12;
     static constexpr std::uint32_t kCp0Cause = 13;
     static constexpr std::uint32_t kCp0Epc = 14;

@@ -1361,6 +1361,35 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
           "VU1 D flag uses the VU1-specific FBRST enable and event bit");
 }
 
+void test_vu1_xgkick_uses_shared_ee_vpu_status() {
+    pcsx360::EeCpu ee;
+    ee.reset();
+
+    const pcsx360::GifQword gif_tag{{0x8001U, 1U << 28U, 0xEU, 0U}};
+    const pcsx360::GifQword gif_payload{{0x11112222U, 0x33334444U,
+                                         0x55556666U, 0x77778888U}};
+    check(ee.vu1().write_data128(0U, {{gif_tag[0], gif_tag[1], gif_tag[2], gif_tag[3]}}) &&
+          ee.vu1().write_data128(0x10U, {{gif_payload[0], gif_payload[1],
+                                         gif_payload[2], gif_payload[3]}}),
+          "EE-owned VU1 stores the GIFtag and payload in its private data memory");
+    ee.vu1().set_vi(3U, 0U);
+
+    std::array<std::uint8_t, 8> program{};
+    const std::uint32_t xgkick = (60U << 25U) | (27U << 6U) | (3U << 11U) | 60U;
+    store_le32(program, 0U, xgkick);
+    check(ee.vu1().load_micro_program(program) &&
+          (ee.vu0().control(29U) & 0x0100U) != 0U,
+          "VU1 start marks the shared EE VPU_STAT VU1-running bit");
+    check(ee.vu1().step_micro() == pcsx360::VuStepStatus::Executed &&
+          ee.vu1().xgkick_pending() &&
+          (ee.vu0().control(29U) & (1U << 12U)) != 0U &&
+          ee.vu1().control(29U) == ee.vu0().control(29U),
+          "VU1 XGKICK raises the shared EE-visible VPU_STAT BUSY bit");
+    ee.vu1().complete_xgkick();
+    check((ee.vu0().control(29U) & (1U << 12U)) == 0U,
+          "GIF acknowledgement clears the shared VPU_STAT BUSY bit");
+}
+
 void test_vu_vf_interlocks_and_dual_issue_bypass() {
     pcsx360::VectorUnit vu1(true);
     std::array<std::uint8_t, 16> program{};
@@ -2143,6 +2172,7 @@ int main() {
     test_vu_status_clip_rng_and_vif_registers();
     test_gif_path1_decode_modes_and_vu1_wrapping();
     test_vu_efu_pipelines_xgkick_and_control_flags();
+    test_vu1_xgkick_uses_shared_ee_vpu_status();
     test_vu_vf_interlocks_and_dual_issue_bypass();
     test_vu_micro_lowerop_integer_decode();
     test_vu_micro_transfer_and_indexed_data_ops();
