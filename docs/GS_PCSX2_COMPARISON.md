@@ -24,7 +24,7 @@ Generate the PCSX360 test frame:
 ./build-host/pcsx360_gs_frame_probe pcsx360_gs.ppm
 ```
 
-Capture the same 640x448 test scene from PCSX2, crop/scale it to exactly 640x448, and save it as a binary PPM (P6), e.g. `pcsx2_gs.ppm`. Then run:
+CI also uploads the generated `pcsx360_gs_reference.ppm` as the `pcsx360-gs-reference-frame` artifact on each successful run. Download it from the workflow run's Artifacts section. Capture the same 640x448 test scene from PCSX2, crop/scale it to exactly 640x448, and save it as a binary PPM (P6), e.g. `pcsx2_gs.ppm`. Then run:
 
 ```sh
 python3 tests/differential/compare_gs_frames.py pcsx360_gs.ppm pcsx2_gs.ppm
