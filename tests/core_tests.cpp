@@ -1365,7 +1365,7 @@ void test_gs_renders_triangle_from_vu1_xgkick() {
     pcsx360::EeCpu ee;
     ee.reset();
 
-    const std::uint32_t word0 = 6U | 0x8000U;
+    const std::uint32_t word0 = 3U | 0x8000U;
     const std::uint32_t word1 = (1U << 14U) | (3U << 15U) | (2U << 28U);
     const pcsx360::GifQword tag{{word0, word1, 0x51U, 0U}};
     check(ee.vu1().write_data128(0U, {{tag[0], tag[1], tag[2], tag[3]}}),
