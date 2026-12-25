@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include "pcsx360/gif.hpp"
 #include <span>
 #include <vector>
 
@@ -53,6 +54,8 @@ public:
     [[nodiscard]] std::uint32_t clip_flags() const noexcept { return clip_flags_; }
     [[nodiscard]] bool xgkick_pending() const noexcept { return !xgkick_queue_.empty(); }
     [[nodiscard]] std::uint32_t xgkick_address() const noexcept;
+    [[nodiscard]] const GifTransfer* xgkick_transfer() const noexcept;
+    [[nodiscard]] GifDecodeStatus xgkick_status() const noexcept { return xgkick_status_; }
     void complete_xgkick() noexcept;
 
     // COP2 macro-mode arithmetic and integer operations used by the EE.
@@ -134,7 +137,8 @@ private:
     ScalarPipeline p_pipeline_{};
     std::array<std::array<std::uint64_t, 4>, 32> vf_ready_cycles_{};
     std::array<std::uint64_t, 32> vi_ready_cycles_{};
-    std::vector<std::uint32_t> xgkick_queue_{};
+    std::vector<GifTransfer> xgkick_queue_{};
+    GifDecodeStatus xgkick_status_{GifDecodeStatus::InvalidMemory};
 };
 
 } // namespace pcsx360

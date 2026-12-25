@@ -38,7 +38,11 @@
 - [x] Establish VU0/VU1 register files, independent memory sizes, VU0 COP2 transfers, shared dual-issue interpreter, E-bit, branch delay, VI arithmetic and vector/indexed memory primitives.
 - [x] Add source-table-driven upper arithmetic and special-op decoding, ITOF/FTOI conversions, MAC flags, STATUS sticky bits, CLIP operations and Q divide/sqrt exception flags.
 - [x] Add lower STATUS/CLIP flag operations, R LFSR random instructions, XTOP/XITOP VIF index transfers and direct microcode RAM read/write with physical VU0/VU1 PC wrapping.
-- [ ] Complete remaining lower EFU/XGKICK operations, M/D/T instruction controls, VI/VF interlocks, pipeline stalls and cycle-accurate VU0/VU1 timing.
+- [x] Add a GIF Path 1 packet decoder for PACKED, REGLIST, IMAGE and IMAGE2 tags, chained EOP handling and VU1 16 KiB ring wrapping.
+- [x] Make VU1 XGKICK decode and snapshot real GIFtag/payload data from VU1 memory, expose transfer status and hold VPU_STAT BUSY until acknowledgement.
+- [x] Add pinned-PCSX2-source-checked VU0/VU1 arithmetic differential vectors for ADD, MUL and SUB across masks, floating-point edge cases and deterministic random inputs.
+- [ ] Connect decoded GIF packets to a GS register consumer, model Path 1 arbitration/backpressure and cycle-budgeted XGKICK transfer chunks.
+- [ ] Expand VU differential coverage to the complete upper/lower opcode tables and model per-instruction PCSX2 timing, Q/P/EFU edge cases and all VI/VF interlocks.
 - [ ] IOP R3000A interpreter.
 - [ ] DMA channels, GIF/VIF and SIF transfers.
 

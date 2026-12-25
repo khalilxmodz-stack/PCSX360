@@ -1,13 +1,16 @@
 #include "pcsx360/ee_cpu.hpp"
+#include "pcsx360/gif.hpp"
 #include "pcsx360/memory.hpp"
 #include "pcsx360/vu.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -1135,6 +1138,118 @@ void test_vu_status_clip_rng_and_vif_registers() {
 }
 
 
+void test_gif_path1_decode_modes_and_vu1_wrapping() {
+    constexpr std::size_t kMemoryBytes = 0x4000U;
+    std::vector<std::uint8_t> memory(kMemoryBytes, 0U);
+
+    const auto make_tag = [](std::uint16_t nloop, bool eop, std::uint32_t format,
+                             std::uint32_t nreg, std::uint64_t registers,
+                             bool pre = false, std::uint32_t prim = 0U) {
+        const std::uint32_t encoded_nreg = nreg == 16U ? 0U : (nreg & 0xFU);
+        const std::uint32_t word0 = static_cast<std::uint32_t>(nloop) |
+                                   (eop ? 0x8000U : 0U);
+        const std::uint32_t word1 = (pre ? (1U << 14U) : 0U) |
+                                   ((prim & 0x7FFU) << 15U) |
+                                   ((format & 3U) << 26U) |
+                                   (encoded_nreg << 28U);
+        return pcsx360::GifQword{{word0, word1,
+            static_cast<std::uint32_t>(registers),
+            static_cast<std::uint32_t>(registers >> 32U)}};
+    };
+    const auto put_qword = [&](std::uint32_t address, const pcsx360::GifQword& value) {
+        for (std::size_t lane = 0; lane < value.size(); ++lane) {
+            for (unsigned int byte = 0; byte < 4U; ++byte) {
+                const std::size_t offset =
+                    (static_cast<std::size_t>(address) + lane * 4U + byte) % memory.size();
+                memory[offset] = static_cast<std::uint8_t>(value[lane] >> (byte * 8U));
+            }
+        }
+    };
+    const auto clear_memory = [&] { std::fill(memory.begin(), memory.end(), 0U); };
+    const pcsx360::GifQword payload_a{{0x01234567U, 0x89ABCDEFU, 0x10203040U, 0x50607080U}};
+    const pcsx360::GifQword payload_b{{0xA1A2A3A4U, 0xB1B2B3B4U, 0xC1C2C3C4U, 0xD1D2D3D4U}};
+    pcsx360::GifTransfer transfer{};
+
+    clear_memory();
+    put_qword(0x100U, make_tag(1U, true, 0U, 2U, 0x12U, true, 0x245U));
+    put_qword(0x110U, payload_a);
+    put_qword(0x120U, payload_b);
+    const auto packed_status = pcsx360::GifPath1::decode(memory, 0x100U, transfer);
+    check(packed_status == pcsx360::GifDecodeStatus::Complete &&
+          transfer.qword_count == 3U && transfer.end_address == 0x130U &&
+          transfer.packets.size() == 1U &&
+          transfer.packets[0].tag.format == pcsx360::GifFormat::Packed &&
+          transfer.packets[0].tag.nreg == 2U &&
+          transfer.packets[0].tag.pre && transfer.packets[0].tag.prim == 0x245U &&
+          transfer.packets[0].tag.registers[0] == 2U &&
+          transfer.packets[0].tag.registers[1] == 1U &&
+          transfer.packets[0].payload.size() == 2U &&
+          transfer.packets[0].payload[0] == payload_a &&
+          transfer.packets[0].payload[1] == payload_b,
+          "GIF PACKED tags decode register descriptors and preserve every payload qword");
+
+    clear_memory();
+    put_qword(0x200U, make_tag(1U, true, 1U, 3U, 0x210U));
+    put_qword(0x210U, payload_a);
+    put_qword(0x220U, payload_b);
+    const auto reglist_status = pcsx360::GifPath1::decode(memory, 0x200U, transfer);
+    check(reglist_status == pcsx360::GifDecodeStatus::Complete &&
+          transfer.packets[0].tag.format == pcsx360::GifFormat::RegisterList &&
+          transfer.packets[0].tag.payload_qwords == 2U &&
+          transfer.packets[0].payload.size() == 2U,
+          "GIF REGLIST rounds an odd 64-bit register count up to whole qwords");
+
+    clear_memory();
+    put_qword(0x300U, make_tag(2U, true, 3U, 0U, 0U));
+    put_qword(0x310U, payload_a);
+    put_qword(0x320U, payload_b);
+    const auto image_status = pcsx360::GifPath1::decode(memory, 0x300U, transfer);
+    check(image_status == pcsx360::GifDecodeStatus::Complete &&
+          transfer.packets[0].tag.format == pcsx360::GifFormat::Image2 &&
+          transfer.packets[0].tag.nreg == 16U &&
+          transfer.packets[0].tag.payload_qwords == 2U &&
+          transfer.packets[0].payload.size() == 2U,
+          "GIF IMAGE2 consumes NLOOP image qwords and decodes NREG zero as sixteen");
+
+    clear_memory();
+    put_qword(0x340U, make_tag(2U, true, 2U, 1U, 0U));
+    put_qword(0x350U, payload_a);
+    put_qword(0x360U, payload_b);
+    const auto image_only_status = pcsx360::GifPath1::decode(memory, 0x340U, transfer);
+    check(image_only_status == pcsx360::GifDecodeStatus::Complete &&
+          transfer.packets[0].tag.format == pcsx360::GifFormat::Image &&
+          transfer.packets[0].payload.size() == 2U,
+          "GIF IMAGE uses NLOOP as its payload qword count");
+
+    clear_memory();
+    put_qword(0x400U, make_tag(0U, false, 2U, 1U, 0U));
+    put_qword(0x410U, make_tag(1U, true, 2U, 1U, 0U));
+    put_qword(0x420U, payload_b);
+    const auto chained_status = pcsx360::GifPath1::decode(memory, 0x400U, transfer);
+    check(chained_status == pcsx360::GifDecodeStatus::Complete &&
+          transfer.packets.size() == 2U && transfer.qword_count == 3U &&
+          !transfer.packets[0].tag.eop && transfer.packets[1].tag.eop &&
+          transfer.packets[1].payload[0] == payload_b,
+          "GIF Path 1 continues through chained tags until EOP is asserted");
+
+    clear_memory();
+    put_qword(0x3FF0U, make_tag(1U, true, 0U, 1U, 0xEU));
+    put_qword(0x0000U, payload_a);
+    const auto wrap_status = pcsx360::GifPath1::decode(memory, 0x3FF0U, transfer);
+    check(wrap_status == pcsx360::GifDecodeStatus::Complete &&
+          transfer.start_address == 0x3FF0U && transfer.end_address == 0x0010U &&
+          transfer.qword_count == 2U && transfer.packets[0].payload[0] == payload_a,
+          "GIF Path 1 payload reads wrap at the 16 KiB VU1 data-memory boundary");
+
+    clear_memory();
+    const auto unterminated_status = pcsx360::GifPath1::decode(memory, 0U, transfer);
+    check(unterminated_status == pcsx360::GifDecodeStatus::Unterminated,
+          "GIF Path 1 rejects a full VU1 ring without an EOP terminator");
+    check(pcsx360::GifPath1::decode(memory, 1U, transfer) ==
+              pcsx360::GifDecodeStatus::InvalidMemory,
+          "GIF Path 1 rejects a non-qword-aligned XGKICK address");
+}
+
 void test_vu_efu_pipelines_xgkick_and_control_flags() {
     pcsx360::VectorUnit vu0(false);
     pcsx360::VectorUnit vu1(true);
@@ -1177,16 +1292,40 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
     }
 
     vu1.set_vi(3U, 0x0123U);
+    const pcsx360::GifQword xgkick_tag{{0x8001U, 1U << 28U, 0xEU, 0U}};
+    const pcsx360::GifQword xgkick_payload{{
+        0xDEADBEEFU, 0x01234567U, 0x89ABCDEFU, 0x0BADF00DU
+    }};
+    check(vu1.write_data128(0x1230U, {{xgkick_tag[0], xgkick_tag[1],
+                                      xgkick_tag[2], xgkick_tag[3]}}) &&
+          vu1.write_data128(0x1240U, {{xgkick_payload[0], xgkick_payload[1],
+                                      xgkick_payload[2], xgkick_payload[3]}}),
+          "VU1 test places a real GIFtag and payload in data memory");
     const std::uint32_t xgkick = (60U << 25U) | (27U << 6U) | (3U << 11U) | 60U;
     store_le32(program, 0U, xgkick);
     check(vu1.load_micro_program(program) &&
           vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
           vu1.xgkick_pending() && vu1.xgkick_address() == 0x1230U &&
+          vu1.xgkick_status() == pcsx360::GifDecodeStatus::Complete &&
+          vu1.xgkick_transfer() != nullptr &&
+          vu1.xgkick_transfer()->qword_count == 2U &&
+          vu1.xgkick_transfer()->packets.size() == 1U &&
+          vu1.xgkick_transfer()->packets[0].payload[0] == xgkick_payload &&
           (vu1.control(29U) & (1U << 12U)) != 0U,
-          "VU1 XGKICK queues the aligned VU-memory address and marks busy");
+          "VU1 XGKICK decodes and snapshots the actual GIF packet from VU1 memory");
     vu1.complete_xgkick();
     check(!vu1.xgkick_pending() && (vu1.control(29U) & (1U << 12U)) == 0U,
-          "VU1 XGKICK busy status clears after GS/GIF completion is acknowledged");
+          "VU1 XGKICK busy status clears after the GIF consumer acknowledges completion");
+
+    check(vu1.write_data128(0x1230U, {{0U, 0U, 0U, 0U}}) &&
+          vu1.load_micro_program(program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          !vu1.xgkick_pending() &&
+          vu1.xgkick_status() == pcsx360::GifDecodeStatus::Unterminated &&
+          (vu1.control(29U) & (1U << 12U)) == 0U,
+          "VU1 XGKICK reports malformed streams and does not set BUSY without an EOP");
+
+    store_le32(program, 0U, xgkick);
     store_le32(program, 0U, xgkick);
     check(vu0.load_micro_program(program) &&
           vu0.step_micro() == pcsx360::VuStepStatus::Executed && !vu0.xgkick_pending(),
@@ -2002,6 +2141,7 @@ int main() {
     test_vu_macro_and_micro_execution();
     test_vu_conversion_flags_and_full_micro_memory();
     test_vu_status_clip_rng_and_vif_registers();
+    test_gif_path1_decode_modes_and_vu1_wrapping();
     test_vu_efu_pipelines_xgkick_and_control_flags();
     test_vu_vf_interlocks_and_dual_issue_bypass();
     test_vu_micro_lowerop_integer_decode();

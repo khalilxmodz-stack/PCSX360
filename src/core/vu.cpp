@@ -1,5 +1,7 @@
 #include "pcsx360/vu.hpp"
 
+#include <utility>
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -111,6 +113,7 @@ void VectorUnit::reset() noexcept {
     for (auto& lanes : vf_ready_cycles_) lanes.fill(0U);
     vi_ready_cycles_.fill(0U);
     xgkick_queue_.clear();
+    xgkick_status_ = GifDecodeStatus::InvalidMemory;
     vf_[0].lane = {0U, 0U, 0U, 0x3F800000U};
     vi_[kRegR] = 0x3F800000U;
     vi_[kRegVpuStat] = 0U;
@@ -293,7 +296,11 @@ void VectorUnit::mark_vi_write(std::uint32_t reg, std::uint32_t latency) noexcep
 }
 
 std::uint32_t VectorUnit::xgkick_address() const noexcept {
-    return xgkick_queue_.empty() ? 0U : xgkick_queue_.front();
+    return xgkick_queue_.empty() ? 0U : xgkick_queue_.front().start_address;
+}
+
+const GifTransfer* VectorUnit::xgkick_transfer() const noexcept {
+    return xgkick_queue_.empty() ? nullptr : &xgkick_queue_.front();
 }
 
 void VectorUnit::complete_xgkick() noexcept {
@@ -459,8 +466,10 @@ bool VectorUnit::execute_upper_op(std::uint32_t instruction, std::uint32_t op) n
     }
 
     for (std::uint32_t lane = 0; lane < 4U; ++lane) {
-        if ((mask & (1U << lane)) == 0U)
+        if ((mask & (1U << lane)) == 0U) {
+            mac_flags_ &= ~(0x1111U << (3U - lane));
             continue;
+        }
 
         const float lhs = vu_float(reg_lane(fs, lane));
         const float rhs = vu_float(broadcast ? scalar : reg_lane(ft, lane));
@@ -910,12 +919,22 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             case 26U: // XTOP
                 if (it != 0U) vi_[it] = vif_top_;
                 return true;
-            case 27U: // XGKICK queues an aligned VU1-memory address for the GS/GIF bridge.
+            case 27U: // XGKICK starts a real Path 1 GIF stream from VU1 data memory.
                 if (vu1_) {
                     const std::uint32_t address =
                         (static_cast<std::uint32_t>(vi_[is]) & 0x03FFU) * 16U;
-                    xgkick_queue_.push_back(address);
-                    vi_[kRegVpuStat] |= 1U << 12U;
+                    GifTransfer transfer{};
+                    try {
+                        xgkick_status_ = GifPath1::decode(
+                            std::span<const std::uint8_t>(data_memory_.data(), data_memory_size()),
+                            address, transfer);
+                        if (xgkick_status_ == GifDecodeStatus::Complete) {
+                            xgkick_queue_.push_back(std::move(transfer));
+                            vi_[kRegVpuStat] |= 1U << 12U;
+                        }
+                    } catch (...) {
+                        xgkick_status_ = GifDecodeStatus::ResourceLimit;
+                    }
                 }
                 return true; // PCSX2 implements the VU0 slot as a no-op.
             case 28U: { // ESADD P = x*x + y*y + z*z (11 cycles).

@@ -38,6 +38,11 @@ jobs:
             pcsx2/COP0.cpp
             pcsx2/R5900.h
             pcsx2/FPU.cpp
+            pcsx2/VUops.cpp
+            pcsx2/VUops.h
+            pcsx2/VUmicro.h
+            pcsx2/VU1microInterp.cpp
+            pcsx2/Gif_Unit.h
           sparse-checkout-cone-mode: false
 
       - name: Install build tools
