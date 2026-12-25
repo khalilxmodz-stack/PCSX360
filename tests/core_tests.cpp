@@ -1868,6 +1868,37 @@ void test_gs_depth_test_alpha_test_and_blending() {
           "GS alpha test with AFAIL=KEEP rejects a fragment without changing the framebuffer");
 }
 
+
+void test_vif1_stcycl_skips_unwritten_destination_vectors() {
+    pcsx360::EeCpu ee;
+    ee.reset();
+    pcsx360::VuVector sentinel{{0xAAAAAAAAU, 0xBBBBBBBBU, 0xCCCCCCCCU, 0xDDDDDDDDU}};
+    check(ee.vu1().write_data128(20U * 16U, {{0U, 0U, 0U, 0U}}) &&
+          ee.vu1().write_data128(21U * 16U, sentinel) &&
+          ee.vu1().write_data128(22U * 16U, {{0U, 0U, 0U, 0U}}),
+          "STCYCL test seeds sequential VU1 destination vectors");
+
+    std::array<std::uint8_t, 40> stream{};
+    store_le32(stream, 0U, 0x01020100U); // STCYCL CL=2, WL=1.
+    store_le32(stream, 4U, 0x6C020014U); // UNPACK V4_32, NUM=2, address=20.
+    for (std::size_t lane = 0U; lane < 4U; ++lane) {
+        store_le32(stream, 8U + lane * 4U, static_cast<std::uint32_t>(lane + 1U));
+        store_le32(stream, 24U + lane * 4U, static_cast<std::uint32_t>(lane + 11U));
+    }
+    check(ee.vif1().feed(stream, ee.vu1(), ee.gs()),
+          "VIF1 accepts STCYCL with a one-vector write window and two-vector cycle");
+    pcsx360::VuVector first{}, skipped{}, second{};
+    check(ee.vu1().read_data128(20U * 16U, first) &&
+          first.lane == std::array<std::uint32_t, 4>{{1U, 2U, 3U, 4U}},
+          "STCYCL writes the first vector at the starting address");
+    check(ee.vu1().read_data128(21U * 16U, skipped) &&
+          skipped.lane == sentinel.lane,
+          "STCYCL leaves the CL-WL skipped VU1 vector untouched");
+    check(ee.vu1().read_data128(22U * 16U, second) &&
+          second.lane == std::array<std::uint32_t, 4>{{11U, 12U, 13U, 14U}},
+          "STCYCL advances the destination by CL before writing the next vector");
+}
+
 void test_vif1_unpack_v4_32_to_vu1_data_memory() {
     pcsx360::EeCpu ee;
     ee.reset();
@@ -2854,6 +2885,7 @@ int main() {
     test_dmac_gif_chain_path3();
     test_vif1_unpack_v4_32_to_vu1_data_memory();
     test_vif1_unpack_scalar_vector_formats_mask_and_modes();
+    test_vif1_stcycl_skips_unwritten_destination_vectors();
     test_gs_renders_triangle_from_vu1_xgkick();
     test_gif_path_arbitration_priority_and_non_preemption();
     test_vu_xgkick_cycle_budget_and_end_interlock();

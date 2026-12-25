@@ -175,7 +175,7 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
                     continue;
 
                 const std::uint32_t destination_index =
-                    cycle_group * wl + in_cycle;
+                    cycle_group * cl + in_cycle;
                 const std::uint32_t destination_address =
                     (address + destination_index) & 0x03FFU;
                 VuVector current{};
