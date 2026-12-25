@@ -1391,11 +1391,14 @@ void test_gs_renders_triangle_from_vu1_xgkick() {
           "VU1 XGKICK queues the decoded Path 1 transfer");
     ee.service_graphics(64U);
 
-    check(ee.gs().pixel(120U, 120U) == 0xFF0000FFU &&
-          ee.gs().pixel(190U, 190U) == 0U &&
-          ee.gs().counters().primitives == 1U &&
-          ee.gs().counters().fragments > 0U,
-          "GS consumes GIF register writes and rasterizes the triangle into its framebuffer");
+    check(ee.gs().pixel(120U, 120U) == 0xFF0000FFU,
+          "GS rasterizes the interior of the XGKICK triangle with RGBAQ colour");
+    check(ee.gs().pixel(190U, 190U) == 0U,
+          "GS clips pixels outside the XGKICK triangle");
+    check(ee.gs().counters().primitives == 1U,
+          "GS assembles the three XYZ2 vertices into one triangle primitive");
+    check(ee.gs().counters().fragments > 0U,
+          "GS emits raster fragments for the triangle");
     check(!ee.vu1().xgkick_pending() &&
           (ee.vu0().control(29U) & (1U << 12U)) == 0U,
           "GS completion acknowledges Path 1 and releases VU1 XGKICK BUSY");
