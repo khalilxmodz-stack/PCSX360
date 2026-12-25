@@ -44,7 +44,10 @@ def reference(psm: int, bw: int, x: int, y: int, base: int, tables: dict):
         blocks, column = tables["block16"], tables["column16"]
         page_height, col_width, unit_bytes = 64, 16, 2
         depth = psm == 0x32
-    elif psm in (0x0A, 0x3A):
+    elif psm == 0x0A:
+        blocks, column = tables["block16s"], tables["column16"]
+        page_height, col_width, unit_bytes = 64, 16, 2
+    elif psm == 0x3A:
         blocks, column = tables["block16s"], tables["column16"]
         page_height, col_width, unit_bytes = 64, 16, 2
         depth = True

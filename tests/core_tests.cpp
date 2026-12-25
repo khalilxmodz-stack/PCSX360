@@ -1840,7 +1840,12 @@ void test_gs_depth_test_alpha_test_and_blending() {
     };
     (void)depth_gs.submit(pcsx360::GifPathId::Path1, depth_transfer);
     (void)depth_gs.service(128U);
-    std::cerr << "DEBUG depth pixel=0x" << std::hex << depth_gs.pixel(120U, 120U) << std::dec << " fragments=" << depth_gs.counters().fragments << '\\n';
+    std::cerr << "DEBUG depth TEST=0x" << std::hex << depth_gs.register_value(0x47U)
+              << " ZBUF=0x" << depth_gs.register_value(0x4EU)
+              << " FRAME=0x" << depth_gs.register_value(0x4CU)
+              << " pixels=" << depth_gs.pixel(100U, 100U) << "," << depth_gs.pixel(110U, 110U)
+              << "," << depth_gs.pixel(120U, 120U) << "," << depth_gs.pixel(130U, 120U)
+              << std::dec << " fragments=" << depth_gs.counters().fragments << "\n";
     check(depth_gs.pixel(120U, 120U) == 0xFF00FF00U,
           "GS GREATER depth test rejects a farther triangle and keeps the nearer surface");
 
@@ -1854,7 +1859,6 @@ void test_gs_depth_test_alpha_test_and_blending() {
     };
     (void)blend_gs.submit(pcsx360::GifPathId::Path1, blend_transfer);
     (void)blend_gs.service(128U);
-    std::cerr << "DEBUG blend pixel=0x" << std::hex << blend_gs.pixel(120U, 120U) << std::dec << " fragments=" << blend_gs.counters().fragments << '\\n';
     check(blend_gs.pixel(120U, 120U) == 0x4000807FU,
           "GS ALPHA register blends source red and destination green at half alpha");
 

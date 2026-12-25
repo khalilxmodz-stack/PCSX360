@@ -242,7 +242,10 @@ inline PixelLocation pixel_location(std::uint32_t x, std::uint32_t y,
     case 0x02U: case 0x32U:                           // CT16 / Z16
         page_height = 64U; column_width = 16U; unit_bytes = 2U;
         depth = psm == 0x32U; break;
-    case 0x0AU: case 0x3AU:                           // CT16S / Z16S
+    case 0x0AU:                                       // CT16S
+        page_height = 64U; column_width = 16U; unit_bytes = 2U;
+        break;
+    case 0x3AU:                                       // Z16S
         page_height = 64U; column_width = 16U; unit_bytes = 2U;
         depth = true; break;
     case 0x13U:                                       // T8
