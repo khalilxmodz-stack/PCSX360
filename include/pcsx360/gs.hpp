@@ -95,7 +95,7 @@ private:
     void draw_line(const Vertex& a, const Vertex& b);
     void draw_triangle(Vertex a, Vertex b, Vertex c);
     void draw_sprite(const Vertex& a, const Vertex& b);
-    void plot(int x, int y, std::uint32_t color);
+    void plot(int x, int y, std::uint32_t color, std::uint32_t depth = 0U);
     [[nodiscard]] bool inside_scissor(int x, int y) const noexcept;
     [[nodiscard]] std::uint64_t scissor_register() const noexcept;
     [[nodiscard]] std::uint64_t frame_register() const noexcept;
@@ -121,6 +121,8 @@ private:
     std::uint32_t transfer_direction_{3U};
     std::size_t image_pixel_cursor_{};
     std::size_t image_pixels_remaining_{};
+    std::uint64_t image_input_bits_{};
+    std::uint8_t image_input_bit_count_{};
     GsCounters counters_{};
     std::vector<GifPathId> completion_history_{};
 };

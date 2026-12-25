@@ -33,6 +33,15 @@ else()
         target_compile_options(pcsx360_core_tests PRIVATE -Wall -Wextra -Wpedantic)
         add_test(NAME pcsx360-core COMMAND pcsx360_core_tests)
 
+        add_executable(pcsx360_gs_frame_probe tests/differential/gs_framebuffer_probe.cpp)
+        target_link_libraries(pcsx360_gs_frame_probe PRIVATE pcsx360_core)
+        target_compile_options(pcsx360_gs_frame_probe PRIVATE -Wall -Wextra -Wpedantic)
+        add_test(
+            NAME pcsx360-gs-frame-probe
+            COMMAND $<TARGET_FILE:pcsx360_gs_frame_probe>
+                    ${CMAKE_CURRENT_BINARY_DIR}/pcsx360_gs_reference.ppm
+        )
+
         # The source-derived PCSX2 comparison is enabled when the pinned
         # reference source has been checked out (host CI does this explicitly).
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/R5900OpcodeTables.cpp"
@@ -40,7 +49,8 @@ else()
            AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/R5900OpcodeImpl.cpp"
            AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/VUops.cpp"
            AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/VU1microInterp.cpp"
-           AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/Gif_Unit.h")
+           AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/Gif_Unit.h"
+           AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/GS/GSTables.cpp")
             find_package(Python3 REQUIRED COMPONENTS Interpreter)
             add_executable(pcsx360_mmi_probe tests/differential/mmi_probe.cpp)
             target_link_libraries(pcsx360_mmi_probe PRIVATE pcsx360_core)
@@ -126,6 +136,17 @@ else()
                         $<TARGET_FILE:pcsx360_cop1_probe>
                         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2
             )
+            add_executable(pcsx360_gs_swizzle_probe tests/differential/gs_swizzle_probe.cpp)
+            target_link_libraries(pcsx360_gs_swizzle_probe PRIVATE pcsx360_core)
+            target_compile_options(pcsx360_gs_swizzle_probe PRIVATE -Wall -Wextra -Wpedantic)
+            add_test(
+                NAME pcsx360-gs-pcsx2-swizzle-differential
+                COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/differential/compare_pcsx2_gs_swizzle.py
+                        $<TARGET_FILE:pcsx360_gs_swizzle_probe>
+                        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcsx2/pcsx2/GS/GSTables.cpp
+            )
+
             add_executable(pcsx360_vu_probe tests/differential/vu_probe.cpp)
             target_link_libraries(pcsx360_vu_probe PRIVATE pcsx360_core)
             target_compile_options(pcsx360_vu_probe PRIVATE -Wall -Wextra -Wpedantic)

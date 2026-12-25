@@ -3,6 +3,7 @@
 #include "pcsx360/gs.hpp"
 #include "pcsx360/vu.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -15,6 +16,8 @@ struct Vif1Counters final {
     std::uint64_t direct_commands{};
     std::uint64_t direct_qwords{};
     std::uint64_t unpack_vectors{};
+    std::uint64_t unpack_commands{};
+    std::uint64_t unpack_masked_vectors{};
     std::uint64_t micro_instructions{};
     std::uint64_t unsupported_commands{};
     std::uint64_t malformed_streams{};
@@ -30,6 +33,8 @@ public:
     [[nodiscard]] const Vif1Counters& counters() const noexcept { return counters_; }
     [[nodiscard]] std::uint16_t top() const noexcept { return top_; }
     [[nodiscard]] std::uint16_t itop() const noexcept { return itop_; }
+    [[nodiscard]] std::uint16_t tops() const noexcept { return tops_; }
+    [[nodiscard]] std::uint32_t mask() const noexcept { return mask_; }
 
 private:
     [[nodiscard]] bool process(VectorUnit& vu1, GraphicsSynthesizer& gs);
@@ -42,9 +47,14 @@ private:
     std::uint16_t base_{};
     std::uint16_t offset_{};
     std::uint16_t top_{};
+    std::uint16_t tops_{};
     std::uint16_t itop_{};
-    std::uint8_t cycle_length_{1U};
-    std::uint8_t cycle_write_{1U};
+    std::uint16_t cycle_length_{1U};
+    std::uint16_t cycle_write_{1U};
+    std::uint32_t mask_{};
+    std::uint32_t mode_{};
+    std::array<std::uint32_t, 4> row_{};
+    std::array<std::uint32_t, 4> column_{};
     std::uint64_t next_transfer_id_{0x200000000ULL};
     Vif1Counters counters_{};
 };

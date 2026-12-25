@@ -43,6 +43,7 @@ jobs:
             pcsx2/VUmicro.h
             pcsx2/VU1microInterp.cpp
             pcsx2/Gif_Unit.h
+            pcsx2/GS/GSTables.cpp
           sparse-checkout-cone-mode: false
 
       - name: Install build tools

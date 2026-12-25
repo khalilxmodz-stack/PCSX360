@@ -6,7 +6,7 @@
 - [x] Split host tests from the Xbox 360 application target.
 - [x] Add a 32 MiB little-endian main-memory model.
 - [x] Add the initial scalar EE interpreter and host test workflow.
-- [ ] Complete and verify the native XEX build on the GitHub Actions runner.
+- [x] Complete and verify the native XEX build on the GitHub Actions runner.
 - [ ] Run the title on an actual RGH/JTAG console and collect its log.
 
 ## 0.2.0-dev — EE architecture expansion (current)
@@ -51,7 +51,12 @@
 
 ## 0.4 — Graphics/audio/system devices
 
-- [ ] GS command path and Xbox 360 Xenos backend.
+- [x] Add GS PSMCT32/24/16/16S/T8/T4 page/block/column address maps derived from pinned PCSX2 GSTables.cpp and tests against its swizzle formulas.
+- [x] Add initial CSM1/CSM2 CLUT sampling for T8/T4, TEX1 bilinear filtering, alpha tests, depth tests/Z writes and ALPHA blending to the CPU GS rasterizer.
+- [x] Connect the software GS framebuffer to the Xenos SDK-managed linear front buffer and presentation/swap path.
+- [ ] Translate GS draws into Xenos GPU commands instead of CPU rasterizing and copying a completed frame.
+- [ ] Expand GS local-memory coverage to every PSM and corner case, CLUT reload/CLD timing, mipmaps/STQ and exact pixel timing.
+- [ ] Compare same-size GS framebuffer captures from real scenes against PCSX2 with the PPM visual-comparison harness.
 - [ ] SPU2 audio path.
 - [ ] CDVD and virtual memory-card support.
 - [ ] Controller mapping and input.

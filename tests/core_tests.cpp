@@ -1,5 +1,6 @@
 #include "pcsx360/ee_cpu.hpp"
 #include "pcsx360/gif.hpp"
+#include "pcsx360/gs_memory.hpp"
 #include "pcsx360/memory.hpp"
 #include "pcsx360/vu.hpp"
 
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <iostream>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1498,6 +1500,374 @@ void test_vif1_direct_and_dmac_vif1_path2() {
           "DMAC exposes the completed VIF1 transfer count");
 }
 
+
+void append_le16(std::vector<std::uint8_t>& bytes, std::uint16_t value) {
+    bytes.push_back(static_cast<std::uint8_t>(value));
+    bytes.push_back(static_cast<std::uint8_t>(value >> 8U));
+}
+
+void append_le32(std::vector<std::uint8_t>& bytes, std::uint32_t value) {
+    for (unsigned int lane = 0U; lane < 4U; ++lane)
+        bytes.push_back(static_cast<std::uint8_t>(value >> (lane * 8U)));
+}
+
+void append_vif_command(std::vector<std::uint8_t>& bytes, std::uint8_t opcode,
+                        std::uint8_t num, std::uint16_t immediate) {
+    append_le32(bytes, (static_cast<std::uint32_t>(opcode) << 24U) |
+                       (static_cast<std::uint32_t>(num) << 16U) | immediate);
+}
+
+void test_gs_local_memory_swizzle_reference_points() {
+    using pcsx360::gs_detail::pixel_location;
+    check(pixel_location(0U, 0U, 0U, 1U, 0x00U).byte == 0U,
+          "GS CT32 pixel origin follows the PCSX2 swizzle table");
+    check(pixel_location(1U, 0U, 0U, 1U, 0x00U).byte == 4U &&
+          pixel_location(2U, 0U, 0U, 1U, 0x00U).byte == 16U,
+          "GS CT32 column addresses match PCSX2's non-linear 32-bit column");
+    check(pixel_location(8U, 0U, 0U, 1U, 0x00U).byte == 256U &&
+          pixel_location(0U, 4U, 0U, 1U, 0x00U).byte == 512U,
+          "GS CT32 block permutation matches PCSX2's 8 KiB page layout");
+    check(pixel_location(0U, 32U, 0U, 1U, 0x00U).byte == 8192U,
+          "GS CT32 page stepping advances by one 8 KiB page");
+    check(pixel_location(1U, 0U, 0U, 1U, 0x02U).byte == 2U &&
+          pixel_location(0U, 1U, 0U, 1U, 0x02U).byte == 8U,
+          "GS CT16 uses its 16-bit-specific column table");
+    check(pixel_location(32U, 0U, 0U, 1U, 0x02U).byte == 2048U &&
+          pixel_location(32U, 0U, 0U, 1U, 0x0AU).byte == 4096U,
+          "GS CT16 and CT16S use their distinct block permutations");
+    check(pixel_location(1U, 0U, 0U, 2U, 0x13U).byte == 4U &&
+          pixel_location(0U, 16U, 0U, 2U, 0x13U).byte == 512U,
+          "GS T8 uses the PCSX2 128x64 page and 16x16 column layout");
+    const auto t4_even = pixel_location(0U, 0U, 0U, 2U, 0x14U);
+    const auto t4_odd = pixel_location(1U, 0U, 0U, 2U, 0x14U);
+    check(t4_even.bits == 4U && t4_odd.bits == 4U &&
+          t4_even.byte == 0U && t4_odd.byte == 4U,
+          "GS T4 addresses packed nibbles using the 4-bit swizzle table");
+    const auto z32 = pixel_location(0U, 0U, 0U, 1U, 0x30U);
+    const auto z16 = pixel_location(0U, 0U, 0U, 1U, 0x32U);
+    const auto high8 = pixel_location(0U, 0U, 0U, 1U, 0x1BU);
+    const auto high4l = pixel_location(0U, 0U, 0U, 1U, 0x24U);
+    const auto high4h = pixel_location(0U, 0U, 0U, 1U, 0x2CU);
+    check(z32.byte == 0x1800U && z16.byte == 0x1800U && high8.bits == 8U && high8.shift == 24U &&
+          high4l.bits == 4U && high4l.shift == 24U &&
+          high4h.bits == 4U && high4h.shift == 28U,
+          "GS depth and high-index formats apply the PCSX2 XOR and bit-lane offsets");
+    check(pcsx360::gs_detail::clutTableT32I8[2] == 4U &&
+          pcsx360::gs_detail::clutTableT32I4[2] == 4U &&
+          pcsx360::gs_detail::clutTableT16I8[2] == 8U,
+          "GS CLUT permutations are sourced from PCSX2 reference tables");
+}
+
+void test_vif1_unpack_scalar_vector_formats_mask_and_modes() {
+    pcsx360::EeCpu ee;
+    ee.reset();
+    ee.vu1().set_vf(0U, {});
+    check(ee.vu1().write_data128(5U * 16U, {{0xDEADBEEFU, 2U, 3U, 4U}}) &&
+          ee.vu1().write_data128(6U * 16U, {{0xAAAAAAAAU, 0U, 0U, 0U}}),
+          "VIF UNPACK tests seed destination vectors for write-protect and mask-column checks");
+
+    std::vector<std::uint8_t> stream;
+    append_vif_command(stream, 0x01U, 0U, 0x0101U); // STCYCL CL=1, WL=1.
+    append_vif_command(stream, 0x61U, 1U, 0U);      // S-16, signed, address 0.
+    append_le16(stream, 0x8001U);
+    append_le16(stream, 0U);
+
+    append_vif_command(stream, 0x66U, 1U, 0x4001U); // V2-8, unsigned, address 1.
+    stream.insert(stream.end(), {0x05U, 0xFAU, 0U, 0U});
+
+    append_vif_command(stream, 0x69U, 1U, 2U);      // V3-16, signed, address 2.
+    append_le16(stream, 0xFFFEU);
+    append_le16(stream, 3U);
+    append_le16(stream, 4U);
+    append_le16(stream, 0U);
+
+    append_vif_command(stream, 0x6FU, 1U, 3U);      // V4-5, address 3.
+    append_le32(stream, 0x0000FFFFU);
+
+    append_vif_command(stream, 0x30U, 0U, 0U);      // STROW.
+    for (std::uint32_t value : {10U, 20U, 30U, 40U})
+        append_le32(stream, value);
+    append_vif_command(stream, 0x05U, 0U, 1U);      // STMOD OFFSET.
+    append_vif_command(stream, 0x60U, 1U, 4U);       // S-32, address 4.
+    append_le32(stream, 1U);
+
+    append_vif_command(stream, 0x05U, 0U, 0U);      // STMOD NORMAL before the masked writes.
+    append_vif_command(stream, 0x20U, 0U, 0U);      // STMASK: 4-byte mask follows.
+    append_le32(stream, 3U);                        // Protect X in mask cycle 0.
+    append_vif_command(stream, 0x7CU, 1U, 5U);      // Masked V4-32, address 5.
+    for (std::uint32_t value : {100U, 200U, 300U, 400U})
+        append_le32(stream, value);
+
+    append_vif_command(stream, 0x31U, 0U, 0U);      // STCOL.
+    for (std::uint32_t value : {1000U, 2000U, 3000U, 4000U})
+        append_le32(stream, value);
+    append_vif_command(stream, 0x20U, 0U, 0U);      // STMASK: use COL for X.
+    append_le32(stream, 2U);
+    append_vif_command(stream, 0x7CU, 1U, 6U);      // Masked V4-32, address 6.
+    for (std::uint32_t value : {7U, 8U, 9U, 10U})
+        append_le32(stream, value);
+
+    append_vif_command(stream, 0x62U, 1U, 7U);      // S-8 signed, address 7.
+    stream.insert(stream.end(), {0xFEU, 0U, 0U, 0U});
+
+    append_vif_command(stream, 0x6DU, 1U, 8U);      // V4-16 signed, address 8.
+    for (std::uint16_t value : {1U, 2U, 3U, 4U})
+        append_le16(stream, value);
+
+    append_vif_command(stream, 0x6EU, 1U, 9U);      // V4-8 signed, address 9.
+    stream.insert(stream.end(), {5U, 6U, 7U, 8U});
+
+    append_vif_command(stream, 0x64U, 1U, 10U);     // V2-32, address 10.
+    append_le32(stream, 0x12345678U);
+    append_le32(stream, 0xABCDEF01U);
+
+    append_vif_command(stream, 0x65U, 1U, 11U);     // V2-16 signed, address 11.
+    append_le16(stream, 0xFFFEU);
+    append_le16(stream, 3U);
+
+    append_vif_command(stream, 0x6AU, 1U, 12U);     // V3-8 signed, address 12.
+    stream.insert(stream.end(), {1U, 2U, 3U, 0U});
+
+    append_vif_command(stream, 0x68U, 1U, 13U);     // V3-32, address 13.
+    append_le32(stream, 11U);
+    append_le32(stream, 22U);
+    append_le32(stream, 33U);
+
+    check(ee.vif1().feed(std::span<const std::uint8_t>(stream.data(), 19U),
+                         ee.vu1(), ee.gs()),
+          "VIF1 accepts a fragmented prefix of mixed UNPACK command formats");
+    check(ee.vif1().feed(std::span<const std::uint8_t>(stream.data() + 19U,
+                         stream.size() - 19U), ee.vu1(), ee.gs()),
+          "VIF1 resumes the mixed UNPACK stream after a DMA chunk boundary");
+
+    pcsx360::VuVector value{};
+    check(ee.vu1().read_data128(0U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{0xFFFF8001U, 0xFFFF8001U,
+                                                      0xFFFF8001U, 0xFFFF8001U}},
+          "VIF S-16 sign-extends and broadcasts the scalar into all four lanes");
+    check(ee.vu1().read_data128(16U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{5U, 250U, 5U, 250U}},
+          "VIF V2-8 unsigned unpack duplicates XY into ZW");
+    check(ee.vu1().read_data128(32U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{0xFFFFFFFEU, 3U, 4U, 0U}},
+          "VIF V3-16 unpacks XYZ and initializes its fourth lane");
+    check(ee.vu1().read_data128(48U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{248U, 248U, 248U, 128U}},
+          "VIF V4-5 expands its packed 5-bit channels to the VU register format");
+    check(ee.vu1().read_data128(64U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{11U, 21U, 31U, 41U}},
+          "VIF STMOD OFFSET adds the STROW vector to S-32 input");
+    check(ee.vu1().read_data128(80U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{0xDEADBEEFU, 200U, 300U, 400U}},
+          "VIF STMASK write-protect preserves selected destination lanes");
+    check(ee.vu1().read_data128(96U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{1000U, 8U, 9U, 10U}},
+          "VIF STCOL mask selects the current column value for a lane");
+
+    check(ee.vu1().read_data128(112U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{0xFFFFFFFEU, 0xFFFFFFFEU,
+                                                      0xFFFFFFFEU, 0xFFFFFFFEU}},
+          "VIF S-8 sign-extends and broadcasts a signed byte");
+    check(ee.vu1().read_data128(128U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{1U, 2U, 3U, 4U}},
+          "VIF V4-16 expands all four signed halfword components");
+    check(ee.vu1().read_data128(144U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{5U, 6U, 7U, 8U}},
+          "VIF V4-8 expands all four signed byte components");
+    check(ee.vu1().read_data128(160U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{0x12345678U, 0xABCDEF01U,
+                                                      0x12345678U, 0xABCDEF01U}},
+          "VIF V2-32 duplicates the first two values into ZW");
+    check(ee.vu1().read_data128(176U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{0xFFFFFFFEU, 3U,
+                                                      0xFFFFFFFEU, 3U}},
+          "VIF V2-16 sign-extends and duplicates both components");
+    check(ee.vu1().read_data128(192U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{1U, 2U, 3U, 0U}},
+          "VIF V3-8 expands XYZ from byte components");
+    check(ee.vu1().read_data128(208U, value) &&
+          value.lane == std::array<std::uint32_t, 4>{{11U, 22U, 33U, 0U}},
+          "VIF V3-32 expands XYZ from 32-bit components");
+    check(ee.vif1().counters().unpack_commands == 14U &&
+          ee.vif1().counters().unpack_vectors == 14U &&
+          ee.vif1().counters().unsupported_commands == 0U,
+          "VIF1 reports all implemented unpack formats without unsupported commands");
+}
+
+void test_gs_clut8_sampling_and_bilinear_filter() {
+    pcsx360::GraphicsSynthesizer gs;
+    pcsx360::GifTransfer transfer{};
+    transfer.id = 0x556U;
+    const auto ad = [](std::uint64_t value, std::uint8_t address) {
+        return pcsx360::GifQword{{static_cast<std::uint32_t>(value),
+            static_cast<std::uint32_t>(value >> 32U), address, 0U}};
+    };
+    const auto make_ad_packet = [&](const std::vector<std::pair<std::uint8_t, std::uint64_t>>& regs) {
+        pcsx360::GifPacket packet{};
+        packet.tag.format = pcsx360::GifFormat::Packed;
+        packet.tag.nloop = static_cast<std::uint16_t>(regs.size());
+        packet.tag.nreg = 1U;
+        packet.tag.registers[0] = 0x0EU;
+        packet.tag.payload_qwords = regs.size();
+        for (const auto& [address, value] : regs)
+            packet.payload.push_back(ad(value, address));
+        return packet;
+    };
+
+    const std::uint64_t palette_blit =
+        (100ULL << 32U) | (1ULL << 48U); // DBP=100, DBW=1, PSMCT32.
+    const std::uint64_t palette_region = 16ULL | (1ULL << 32U);
+    const std::uint64_t texture_blit =
+        (1ULL << 32U) | (2ULL << 48U) | (0x13ULL << 56U); // DBP=1, DBW=2, PSMT8.
+    const std::uint64_t texture_region = 2ULL | (2ULL << 32U);
+
+    pcsx360::GifPacket palette_image{};
+    palette_image.tag.format = pcsx360::GifFormat::Image;
+    palette_image.tag.nloop = 4U;
+    palette_image.tag.payload_qwords = 4U;
+    std::array<std::uint32_t, 16> palette{};
+    palette[0] = 0xFFFF0000U; // Blue.
+    palette[1] = 0xFF00FF00U; // Green.
+    palette[4] = 0xFF0000FFU; // Red (T32I8 index 2 permutes to CLUT slot 4).
+    palette[5] = 0xFFFFFFFFU;
+    for (std::size_t qword = 0; qword < 4U; ++qword)
+        palette_image.payload.push_back({palette[qword * 4U], palette[qword * 4U + 1U],
+                                         palette[qword * 4U + 2U], palette[qword * 4U + 3U]});
+
+    pcsx360::GifPacket texture_image{};
+    texture_image.tag.format = pcsx360::GifFormat::Image;
+    texture_image.tag.nloop = 1U;
+    texture_image.tag.payload_qwords = 1U;
+    texture_image.payload.push_back({0x03020100U, 0U, 0U, 0U});
+
+    pcsx360::GifPacket triangle{};
+    triangle.tag.format = pcsx360::GifFormat::Packed;
+    triangle.tag.nloop = 3U;
+    triangle.tag.nreg = 3U;
+    triangle.tag.pre = true;
+    triangle.tag.prim = 3U | (1U << 4U);
+    triangle.tag.registers[0] = 1U; // RGBAQ
+    triangle.tag.registers[1] = 3U; // UV
+    triangle.tag.registers[2] = 5U; // XYZ2
+    triangle.tag.payload_qwords = 9U;
+    const std::array<std::uint32_t, 3> xy{{
+        1600U | (1600U << 16U), 2112U | (1600U << 16U), 1600U | (2112U << 16U)
+    }};
+    const std::array<std::uint32_t, 3> uv{{0U, 32U, 32U << 16U}};
+    for (std::size_t vertex = 0; vertex < 3U; ++vertex) {
+        triangle.payload.push_back({0xFFFFFFFFU, 0U, 0U, 0U});
+        triangle.payload.push_back({uv[vertex], 0U, 0U, 0U});
+        triangle.payload.push_back({xy[vertex], 0U, 0U, 0U});
+    }
+
+    const std::uint64_t tex0 = 1ULL | (2ULL << 14U) | (0x13ULL << 20U) |
+        (1ULL << 26U) | (1ULL << 30U) | (1ULL << 34U) | (100ULL << 37U);
+    transfer.packets = {
+        make_ad_packet({{0x50U, palette_blit}, {0x51U, 0U},
+                        {0x52U, palette_region}, {0x53U, 0U}}),
+        palette_image,
+        make_ad_packet({{0x50U, texture_blit}, {0x51U, 0U},
+                        {0x52U, texture_region}, {0x53U, 0U}}),
+        texture_image,
+        make_ad_packet({{0x06U, tex0}, {0x14U, 0U}}),
+        triangle
+    };
+    (void)gs.submit(pcsx360::GifPathId::Path1, transfer);
+    (void)gs.service(128U);
+    check(gs.pixel(123U, 102U) == 0xFF00FF00U,
+          "PSMT8 texture sampling resolves indices through the CSM1 CLUT permutation");
+    check(gs.counters().texture_upload_bytes == 68U,
+          "PSMT8 and its CT32 palette are uploaded into swizzled GS local memory");
+
+    pcsx360::GifTransfer linear{};
+    linear.id = 0x557U;
+    linear.packets = {
+        make_ad_packet({{0x14U, 1ULL << 5U}}), // TEX1 MMAG=linear.
+        triangle
+    };
+    (void)gs.submit(pcsx360::GifPathId::Path1, linear);
+    (void)gs.service(64U);
+    const std::uint32_t filtered = gs.pixel(108U, 108U);
+    check((filtered & 0x000000FFU) != 0U &&
+          ((filtered >> 8U) & 0xFFU) != 0U &&
+          ((filtered >> 16U) & 0xFFU) != 0U,
+          "GS bilinear filtering interpolates the four neighboring CLUT-resolved texels");
+}
+
+void test_gs_depth_test_alpha_test_and_blending() {
+    const auto ad = [](std::uint64_t value, std::uint8_t address) {
+        return pcsx360::GifQword{{static_cast<std::uint32_t>(value),
+            static_cast<std::uint32_t>(value >> 32U), address, 0U}};
+    };
+    const auto make_ad_packet = [&](const std::vector<std::pair<std::uint8_t, std::uint64_t>>& regs) {
+        pcsx360::GifPacket packet{};
+        packet.tag.format = pcsx360::GifFormat::Packed;
+        packet.tag.nloop = static_cast<std::uint16_t>(regs.size());
+        packet.tag.nreg = 1U;
+        packet.tag.registers[0] = 0x0EU;
+        packet.tag.payload_qwords = regs.size();
+        for (const auto& [address, value] : regs)
+            packet.payload.push_back(ad(value, address));
+        return packet;
+    };
+    const auto make_triangle = [](std::uint64_t prim, std::uint32_t color, std::uint32_t z) {
+        pcsx360::GifPacket triangle{};
+        triangle.tag.format = pcsx360::GifFormat::Packed;
+        triangle.tag.nloop = 3U;
+        triangle.tag.nreg = 2U;
+        triangle.tag.pre = true;
+        triangle.tag.prim = prim;
+        triangle.tag.registers[0] = 1U;
+        triangle.tag.registers[1] = 5U;
+        triangle.tag.payload_qwords = 6U;
+        const std::array<std::uint32_t, 3> xy{{
+            1600U | (1600U << 16U), 3200U | (1600U << 16U), 1600U | (3200U << 16U)
+        }};
+        for (std::size_t vertex = 0; vertex < 3U; ++vertex) {
+            triangle.payload.push_back({color, 0U, 0U, 0U});
+            triangle.payload.push_back({xy[vertex], z, 0U, 0U});
+        }
+        return triangle;
+    };
+
+    pcsx360::GraphicsSynthesizer depth_gs;
+    pcsx360::GifTransfer depth_transfer{};
+    depth_transfer.id = 0x558U;
+    depth_transfer.packets = {
+        make_ad_packet({{0x4EU, 1ULL}, {0x47U, (1ULL << 16U) | (3ULL << 17U)}}),
+        make_triangle(3U, 0xFF00FF00U, 100U),
+        make_triangle(3U, 0xFFFF0000U, 50U)
+    };
+    (void)depth_gs.submit(pcsx360::GifPathId::Path1, depth_transfer);
+    (void)depth_gs.service(128U);
+    check(depth_gs.pixel(120U, 120U) == 0xFF00FF00U,
+          "GS GREATER depth test rejects a farther triangle and keeps the nearer surface");
+
+    pcsx360::GraphicsSynthesizer blend_gs;
+    pcsx360::GifTransfer blend_transfer{};
+    blend_transfer.id = 0x559U;
+    blend_transfer.packets = {
+        make_ad_packet({{0x42U, 0x44U}}), // (Cs-Cd)*As/128 + Cd.
+        make_triangle(3U, 0xFF00FF00U, 100U),
+        make_triangle(3U | (1ULL << 6U), 0x400000FFU, 90U)
+    };
+    (void)blend_gs.submit(pcsx360::GifPathId::Path1, blend_transfer);
+    (void)blend_gs.service(128U);
+    check(blend_gs.pixel(120U, 120U) == 0x407F8000U,
+          "GS ALPHA register blends source red and destination green at half alpha");
+
+    pcsx360::GifTransfer alpha_transfer{};
+    alpha_transfer.id = 0x55AU;
+    alpha_transfer.packets = {
+        make_ad_packet({{0x47U, 1ULL | (4ULL << 1U) | (65ULL << 4U)}}),
+        make_triangle(3U, 0x40FFFF00U, 80U)
+    };
+    (void)blend_gs.submit(pcsx360::GifPathId::Path1, alpha_transfer);
+    (void)blend_gs.service(64U);
+    check(blend_gs.pixel(120U, 120U) == 0xFF7F8000U,
+          "GS alpha test with AFAIL=KEEP rejects a fragment without changing the framebuffer");
+}
+
 void test_vif1_unpack_v4_32_to_vu1_data_memory() {
     pcsx360::EeCpu ee;
     ee.reset();
@@ -2477,9 +2847,13 @@ int main() {
     test_gif_path1_decode_modes_and_vu1_wrapping();
     test_vu_efu_pipelines_xgkick_and_control_flags();
     test_gs_texture_upload_and_sampling();
+    test_gs_local_memory_swizzle_reference_points();
+    test_gs_clut8_sampling_and_bilinear_filter();
+    test_gs_depth_test_alpha_test_and_blending();
     test_vif1_direct_and_dmac_vif1_path2();
     test_dmac_gif_chain_path3();
     test_vif1_unpack_v4_32_to_vu1_data_memory();
+    test_vif1_unpack_scalar_vector_formats_mask_and_modes();
     test_gs_renders_triangle_from_vu1_xgkick();
     test_gif_path_arbitration_priority_and_non_preemption();
     test_vu_xgkick_cycle_budget_and_end_interlock();

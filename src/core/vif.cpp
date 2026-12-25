@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 
@@ -22,9 +24,14 @@ void Vif1::reset() noexcept {
     base_ = 0U;
     offset_ = 0U;
     top_ = 0U;
+    tops_ = 0U;
     itop_ = 0U;
     cycle_length_ = 1U;
     cycle_write_ = 1U;
+    mask_ = 0U;
+    mode_ = 0U;
+    row_.fill(0U);
+    column_.fill(0U);
     next_transfer_id_ = 0x200000000ULL;
     counters_ = {};
 }
@@ -63,6 +70,19 @@ bool Vif1::decode_direct(std::span<const std::uint8_t> payload,
 }
 
 bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
+    const auto read_u16 = [](const std::uint8_t* src) {
+        return static_cast<std::uint16_t>(src[0] |
+            (static_cast<std::uint16_t>(src[1]) << 8U));
+    };
+    const auto sign_extend = [](std::uint32_t value, unsigned int bits) {
+        if (bits == 32U)
+            return value;
+        const std::uint32_t sign = 1U << (bits - 1U);
+        const std::uint32_t mask = (1U << bits) - 1U;
+        value &= mask;
+        return static_cast<std::uint32_t>((value ^ sign) - sign);
+    };
+
     while (pending_.size() - consumed_ >= 4U) {
         const std::uint32_t command = read_le32(pending_.data() + consumed_);
         const std::uint8_t opcode = static_cast<std::uint8_t>((command >> 24U) & 0x7FU);
@@ -87,49 +107,148 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
         }
 
         if (opcode >= 0x60U && opcode <= 0x7FU) {
-            // The 32-bit and 16-bit UNPACK layouts have different element sizes.
-            // Decode V4_32, but still skip other formats by their payload width so
-            // payload words are never misinterpreted as subsequent VIF commands.
             const std::uint8_t format = opcode & 0x0FU;
+            const bool masked = (opcode & 0x10U) != 0U;
+            const bool usn = (immediate & 0x4000U) != 0U;
+            const bool use_tops = (immediate & 0x8000U) != 0U;
             const std::size_t components =
                 static_cast<std::size_t>(((format >> 2U) & 3U) + 1U);
             const std::uint8_t component_code = format & 3U;
-            const std::size_t component_bits =
+            const unsigned int component_bits =
                 component_code == 0U ? 32U :
                 component_code == 1U ? 16U :
                 component_code == 2U ? 8U : 5U;
-            const std::size_t raw_bytes =
-                (count * components * component_bits + 7U) / 8U;
-            const std::size_t bytes = (raw_bytes + 3U) & ~std::size_t(3U);
-            if (pending_.size() - command_end < bytes)
+            const bool packed_5 = format == 0x0FU;
+            const bool invalid = component_code == 3U && !packed_5;
+            const std::size_t raw_bytes = invalid ? 0U : packed_5
+                ? count * 4U
+                : (count * components * component_bits + 7U) / 8U;
+            const std::size_t payload_bytes = (raw_bytes + 3U) & ~std::size_t(3U);
+            if (pending_.size() - command_end < payload_bytes)
                 break;
-
-            if (opcode == 0x6CU) { // UNPACK V4_32
-                std::uint32_t address = static_cast<std::uint32_t>(immediate & 0x03FFU);
-                for (std::size_t index = 0; index < count; ++index) {
-                    const std::uint8_t* src = pending_.data() + command_end + index * 16U;
-                    VuVector value{{
-                        read_le32(src), read_le32(src + 4U),
-                        read_le32(src + 8U), read_le32(src + 12U)
-                    }};
-                    if (!vu1.write_data128((address & 0x03FFU) * 16U, value)) {
-                        ++counters_.malformed_streams;
-                        break;
-                    }
-                    ++counters_.unpack_vectors;
-                    if (cycle_length_ == 0U || cycle_write_ >= cycle_length_)
-                        ++address;
-                    if (cycle_length_ != 0U && cycle_write_ < cycle_length_)
-                        ++cycle_write_;
-                    else
-                        cycle_write_ = 1U;
-                }
-            } else {
+            if (invalid) {
+                ++counters_.unpack_commands;
                 ++counters_.unsupported_commands;
+                ++counters_.commands;
+                consumed_ = command_end;
+                continue;
             }
 
-            consumed_ = command_end + bytes;
+            std::uint32_t address = use_tops ? tops_ :
+                static_cast<std::uint32_t>(immediate & 0x03FFU);
+            const std::uint32_t wl = cycle_write_ == 0U ? 256U : cycle_write_;
+            const std::uint32_t cl = cycle_length_ == 0U ? 256U : cycle_length_;
+            const std::uint32_t cycle_span = std::max(wl, cl);
+            const std::uint8_t* const src = pending_.data() + command_end;
+            std::size_t vectors_written = 0U;
+
+            const auto read_component = [&](std::size_t vector_index,
+                                            std::size_t component) -> std::uint32_t {
+                if (packed_5) {
+                    const std::uint32_t packed = read_le32(src + vector_index * 4U);
+                    switch (component) {
+                    case 0U: return (packed & 0x001FU) << 3U;
+                    case 1U: return (packed & 0x03E0U) >> 2U;
+                    case 2U: return (packed & 0x7C00U) >> 7U;
+                    default: return (packed & 0x8000U) >> 8U;
+                    }
+                }
+                const std::size_t linear = vector_index * components + component;
+                const std::size_t byte_index = linear * (component_bits / 8U);
+                std::uint32_t value = 0U;
+                if (component_bits == 32U) {
+                    value = read_le32(src + byte_index);
+                } else if (component_bits == 16U) {
+                    value = read_u16(src + byte_index);
+                } else {
+                    value = src[byte_index];
+                }
+                return usn ? value : sign_extend(value, component_bits);
+            };
+
+            for (std::size_t vector_index = 0; vector_index < count; ++vector_index) {
+                const std::uint32_t in_cycle =
+                    static_cast<std::uint32_t>(vector_index % cycle_span);
+                const std::uint32_t cycle_group =
+                    static_cast<std::uint32_t>(vector_index / cycle_span);
+                if (in_cycle >= wl)
+                    continue;
+
+                const std::uint32_t destination_index =
+                    cycle_group * wl + in_cycle;
+                const std::uint32_t destination_address =
+                    (address + destination_index) & 0x03FFU;
+                VuVector current{};
+                (void)vu1.read_data128(destination_address * 16U, current);
+
+                const std::uint32_t mask_cycle =
+                    static_cast<std::uint32_t>(vector_index & 3U);
+                for (std::size_t component = 0; component < 4U; ++component) {
+                    std::uint32_t value = 0U;
+                    if (packed_5) {
+                        value = read_component(vector_index, component);
+                    } else if (format <= 0x02U) { // S-32 / S-16 / S-8
+                        value = read_component(vector_index, 0U);
+                    } else if (components == 2U) { // V2
+                        value = read_component(vector_index, component & 1U);
+                    } else if (components == 3U) { // V3 writes W from the following source component.
+                        if (component < 3U)
+                            value = read_component(vector_index, component);
+                        else if (vector_index + 1U < count)
+                            value = read_component(vector_index + 1U, 0U);
+                        else
+                            value = 0U;
+                    } else {
+                        value = read_component(vector_index, component);
+                    }
+
+                    std::uint32_t mask_kind = 0U;
+                    if (masked) {
+                        const unsigned int shift =
+                            mask_cycle * 8U + static_cast<unsigned int>(component) * 2U;
+                        mask_kind = (mask_ >> shift) & 3U;
+                    }
+                    if (mask_kind == 1U) {
+                        current[component] = row_[component];
+                    } else if (mask_kind == 2U) {
+                        current[component] = column_[mask_cycle];
+                    } else if (mask_kind == 3U) {
+                        // Write-protect: retain the old VU data-memory lane.
+                    } else {
+                        switch (packed_5 ? 0U : mode_) {
+                        case 1U:
+                            current[component] = value + row_[component];
+                            break;
+                        case 2U:
+                            current[component] = value + row_[component];
+                            row_[component] = current[component];
+                            break;
+                        case 3U:
+                            row_[component] = value;
+                            current[component] = value;
+                            break;
+                        default:
+                            current[component] = value;
+                            break;
+                        }
+                    }
+                }
+
+                if (!vu1.write_data128(destination_address * 16U, current)) {
+                    ++counters_.malformed_streams;
+                    break;
+                }
+                ++vectors_written;
+            }
+
+            counters_.unpack_vectors += vectors_written;
+            if (masked)
+                counters_.unpack_masked_vectors += vectors_written;
+            ++counters_.unpack_commands;
             ++counters_.commands;
+            if (invalid)
+                ++counters_.unsupported_commands;
+            consumed_ = command_end + payload_bytes;
             continue;
         }
 
@@ -139,13 +258,34 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
                 break;
             const std::uint32_t base = static_cast<std::uint32_t>(immediate & 0x03FFU) * 8U;
             for (std::size_t index = 0; index < count; ++index) {
-                const std::uint8_t* src = pending_.data() + command_end + index * 8U;
-                const std::uint32_t low = read_le32(src);
-                const std::uint32_t high = read_le32(src + 4U);
+                const std::uint8_t* micro = pending_.data() + command_end + index * 8U;
+                const std::uint32_t low = read_le32(micro);
+                const std::uint32_t high = read_le32(micro + 4U);
                 (void)vu1.write_micro32(base + static_cast<std::uint32_t>(index * 8U), low);
                 (void)vu1.write_micro32(base + static_cast<std::uint32_t>(index * 8U) + 4U, high);
                 ++counters_.micro_instructions;
             }
+            consumed_ = command_end + bytes;
+            ++counters_.commands;
+            continue;
+        }
+
+        if (opcode == 0x20U) { // STMASK: next word contains the complete 32-bit mask.
+            if (pending_.size() - command_end < 4U)
+                break;
+            mask_ = read_le32(pending_.data() + command_end);
+            consumed_ = command_end + 4U;
+            ++counters_.commands;
+            continue;
+        }
+
+        if (opcode == 0x30U || opcode == 0x31U) { // STROW / STCOL
+            constexpr std::size_t bytes = 16U;
+            if (pending_.size() - command_end < bytes)
+                break;
+            auto& target = opcode == 0x30U ? row_ : column_;
+            for (std::size_t index = 0; index < 4U; ++index)
+                target[index] = read_le32(pending_.data() + command_end + index * 4U);
             consumed_ = command_end + bytes;
             ++counters_.commands;
             continue;
@@ -157,10 +297,10 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
         case 0x00U: // NOP
             break;
         case 0x01U: // STCYCL
-            cycle_length_ = static_cast<std::uint8_t>(immediate & 0xFFU);
-            cycle_write_ = static_cast<std::uint8_t>((immediate >> 8U) & 0xFFU);
-            if (cycle_length_ == 0U) cycle_length_ = 1U;
-            if (cycle_write_ == 0U) cycle_write_ = 1U;
+            cycle_length_ = static_cast<std::uint16_t>(immediate & 0xFFU);
+            cycle_write_ = static_cast<std::uint16_t>((immediate >> 8U) & 0xFFU);
+            if (cycle_length_ == 0U) cycle_length_ = 256U;
+            if (cycle_write_ == 0U) cycle_write_ = 256U;
             break;
         case 0x02U: // OFFSET
             offset_ = immediate & 0x03FFU;
@@ -168,24 +308,32 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
             break;
         case 0x03U: // BASE
             base_ = immediate & 0x03FFU;
+            top_ = static_cast<std::uint16_t>((base_ + offset_) & 0x03FFU);
             break;
         case 0x04U: // ITOP
             itop_ = immediate & 0x03FFU;
             vu1.set_vif_itop(itop_);
             break;
-        case 0x05U: // STMOD (retained for status/diagnostics)
+        case 0x05U: // STMOD
+            mode_ = immediate & 3U;
+            break;
+        case 0x06U: // MSKPATH3 (tracked only)
+            break;
+        case 0x07U: // MARK
             break;
         case 0x14U: // MSCAL
         case 0x15U: // MSCALF
+            tops_ = top_;
             vu1.set_vif_top(top_);
             vu1.start_micro(static_cast<std::uint32_t>(immediate & 0x07FFU) * 8U);
             top_ = static_cast<std::uint16_t>((top_ + vu1.vi(0U)) & 0x03FFU);
             break;
         case 0x17U: // MSCNT
+            tops_ = top_;
+            vu1.set_vif_top(top_);
             vu1.start_micro(vu1.micro_pc());
             break;
         case 0x10U: case 0x11U: case 0x13U: // FLUSHE / FLUSH / FLUSHA
-        case 0x20U: // MARK
             break;
         default:
             ++counters_.unsupported_commands;
