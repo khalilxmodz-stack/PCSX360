@@ -693,7 +693,6 @@ void GraphicsSynthesizer::plot(int x, int y, std::uint32_t color, std::uint32_t 
     const bool depth_enabled = (test & (1ULL << 16U)) != 0U;
     const std::uint32_t zpsm = static_cast<std::uint32_t>((zbuf >> 24U) & 0x0FU);
     const std::uint32_t zbp = static_cast<std::uint32_t>(zbuf & 0x1FFU);
-    const std::uint32_t fbw = static_cast<std::uint32_t>((frame >> 16U) & 0x3FU);
     const auto z_location = gs_detail::pixel_location(static_cast<std::uint32_t>(x),
         static_cast<std::uint32_t>(y), zbp, fbw,
         zpsm == 0U ? 0x30U : zpsm == 1U ? 0x31U : zpsm == 2U ? 0x32U : 0x3AU);
