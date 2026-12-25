@@ -920,8 +920,9 @@ void GraphicsSynthesizer::draw_triangle(Vertex a, Vertex b, Vertex c) {
                     color = modulated;
                 }
             }
-            const auto z = static_cast<std::uint32_t>(std::clamp(
-                std::lround(a.z * wa + b.z * wb + c.z * wc), 0L, 0xFFFFFFFFL));
+            const auto z = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(std::llround(a.z * wa + b.z * wb + c.z * wc)),
+                0, 0xFFFFFFFFLL));
             plot(x, y, color, z);
         }
     }
@@ -947,9 +948,9 @@ void GraphicsSynthesizer::draw_sprite(const Vertex& a, const Vertex& b) {
                 color = texel;
             }
             const double tz = static_cast<double>(y - y0) / std::max(1, y1 - y0);
-            const auto z = static_cast<std::uint32_t>(std::clamp(
-                std::lround(static_cast<double>(a.z) * (1.0 - tz) + static_cast<double>(b.z) * tz),
-                0L, 0xFFFFFFFFL));
+            const auto z = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(std::llround(static_cast<double>(a.z) * (1.0 - tz) + static_cast<double>(b.z) * tz)),
+                0, 0xFFFFFFFFLL));
             plot(x, y, color, z);
         }
     }
