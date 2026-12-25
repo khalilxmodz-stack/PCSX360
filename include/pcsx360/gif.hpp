@@ -44,6 +44,7 @@ struct GifPacket final {
 };
 
 struct GifTransfer final {
+    std::uint64_t id{};
     std::uint32_t start_address{};
     std::uint32_t end_address{};
     std::uint32_t qword_count{};

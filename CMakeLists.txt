@@ -9,6 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(pcsx360_core STATIC
     src/core/ee_cpu.cpp
     src/core/gif.cpp
+    src/core/gs.cpp
     src/core/memory.cpp
     src/core/vu.cpp
 )

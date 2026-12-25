@@ -97,6 +97,7 @@ private:
     };
     void retire_pipelines() noexcept;
     void flush_pipelines() noexcept;
+    void wait_for_xgkick() noexcept;
     void wait_for_q() noexcept;
     void wait_for_p() noexcept;
     void wait_for_q_before_issue() noexcept;
@@ -143,6 +144,8 @@ private:
     std::array<std::uint64_t, 32> vi_ready_cycles_{};
     std::vector<GifTransfer> xgkick_queue_{};
     GifDecodeStatus xgkick_status_{GifDecodeStatus::InvalidMemory};
+    std::uint64_t next_xgkick_id_{1U};
+    std::uint64_t xgkick_ready_cycle_{};
 };
 
 } // namespace pcsx360

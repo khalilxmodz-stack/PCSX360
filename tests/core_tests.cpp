@@ -1361,6 +1361,106 @@ void test_vu_efu_pipelines_xgkick_and_control_flags() {
           "VU1 D flag uses the VU1-specific FBRST enable and event bit");
 }
 
+void test_gs_renders_triangle_from_vu1_xgkick() {
+    pcsx360::EeCpu ee;
+    ee.reset();
+
+    const std::uint32_t word0 = 6U | 0x8000U;
+    const std::uint32_t word1 = (1U << 14U) | (3U << 15U) | (2U << 28U);
+    const pcsx360::GifQword tag{{word0, word1, 0x51U, 0U}};
+    check(ee.vu1().write_data128(0U, {{tag[0], tag[1], tag[2], tag[3]}}),
+          "VU1 stores a PRE triangle GIFtag with RGBAQ/XYZ2 descriptors");
+
+    const std::array<std::uint32_t, 3> xs{{1600U, 3200U, 1600U}};
+    const std::array<std::uint32_t, 3> ys{{1600U, 1600U, 3200U}};
+    for (std::size_t vertex = 0; vertex < 3U; ++vertex) {
+        const std::uint32_t address = static_cast<std::uint32_t>((vertex * 2U + 1U) * 16U);
+        const std::uint32_t xy = xs[vertex] | (ys[vertex] << 16U);
+        check(ee.vu1().write_data128(address, {{0xFF0000FFU, 0U, 0U, 0U}}) &&
+              ee.vu1().write_data128(address + 16U, {{xy, 0U, 0U, 0U}}),
+              "VU1 stores one red RGBAQ and one XYZ2 value for each triangle vertex");
+    }
+
+    ee.vu1().set_vi(3U, 0U);
+    std::array<std::uint8_t, 8> program{};
+    const std::uint32_t xgkick = (60U << 25U) | (27U << 6U) | (3U << 11U) | 60U;
+    store_le32(program, 0U, xgkick);
+    check(ee.vu1().load_micro_program(program) &&
+          ee.vu1().step_micro() == pcsx360::VuStepStatus::Executed &&
+          ee.vu1().xgkick_pending(),
+          "VU1 XGKICK queues the decoded Path 1 transfer");
+    ee.service_graphics(64U);
+
+    check(ee.gs().pixel(120U, 120U) == 0xFF0000FFU &&
+          ee.gs().pixel(190U, 190U) == 0U &&
+          ee.gs().counters().primitives == 1U &&
+          ee.gs().counters().fragments > 0U,
+          "GS consumes GIF register writes and rasterizes the triangle into its framebuffer");
+    check(!ee.vu1().xgkick_pending() &&
+          (ee.vu0().control(29U) & (1U << 12U)) == 0U,
+          "GS completion acknowledges Path 1 and releases VU1 XGKICK BUSY");
+}
+
+void test_gif_path_arbitration_priority_and_non_preemption() {
+    pcsx360::GraphicsSynthesizer gs;
+    const auto make_transfer = [](std::uint64_t id) {
+        pcsx360::GifTransfer transfer{};
+        transfer.id = id;
+        pcsx360::GifPacket packet{};
+        packet.tag.eop = true;
+        packet.tag.format = pcsx360::GifFormat::Image2;
+        packet.tag.nreg = 1U;
+        transfer.packets.push_back(packet);
+        return transfer;
+    };
+
+    const auto path3_transfer = make_transfer(3U);
+    const auto path2_transfer = make_transfer(2U);
+    const auto path1_transfer = make_transfer(1U);
+    check(gs.submit(pcsx360::GifPathId::Path3, path3_transfer) &&
+          gs.submit(pcsx360::GifPathId::Path2, path2_transfer) &&
+          gs.submit(pcsx360::GifPathId::Path1, path1_transfer),
+          "GIF Path 1/2/3 accept bounded transfer submissions");
+    check(gs.service(1U) == 1U,
+          "GIF arbiter starts the highest-priority waiting path");
+    const auto later_path1_transfer = make_transfer(4U);
+    check(gs.submit(pcsx360::GifPathId::Path1, later_path1_transfer),
+          "Path 1 can queue while a lower path is not yet active");
+    (void)gs.service(16U);
+
+    const auto& history = gs.completion_history();
+    check(history.size() == 4U &&
+          history[0] == pcsx360::GifPathId::Path1 &&
+          history[1] == pcsx360::GifPathId::Path1 &&
+          history[2] == pcsx360::GifPathId::Path2 &&
+          history[3] == pcsx360::GifPathId::Path3,
+          "GIF arbiter preserves active transfers and selects Path 1 before Path 2 before Path 3");
+}
+
+void test_vu_xgkick_cycle_budget_and_end_interlock() {
+    pcsx360::VectorUnit vu1(true);
+    const pcsx360::GifQword tag{{0x8002U, 1U << 28U, 0xEU, 0U}};
+    const pcsx360::GifQword payload{{1U, 2U, 3U, 4U}};
+    check(vu1.write_data128(0U, {{tag[0], tag[1], tag[2], tag[3]}}) &&
+          vu1.write_data128(0x10U, {{payload[0], payload[1], payload[2], payload[3]}}) &&
+          vu1.write_data128(0x20U, {{payload[0], payload[1], payload[2], payload[3]}}),
+          "VU1 stores a three-qword GIF transfer");
+    vu1.set_vi(3U, 0U);
+
+    std::array<std::uint8_t, 24> program{};
+    const std::uint32_t xgkick = (60U << 25U) | (27U << 6U) | (3U << 11U) | 60U;
+    store_le32(program, 0U, xgkick);
+    store_le32(program, 12U, 0x40000000U);
+    check(vu1.load_micro_program(program) &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Executed,
+          "VU1 issues XGKICK and begins the transfer cycle reservation");
+    const std::uint64_t after_kick_issue = vu1.micro_cycles();
+    check(vu1.step_micro() == pcsx360::VuStepStatus::Executed &&
+          vu1.step_micro() == pcsx360::VuStepStatus::Ended &&
+          vu1.micro_cycles() >= after_kick_issue + 6U,
+          "VU end waits for the two-cycle-per-qword XGKICK transfer timing");
+}
+
 void test_vu1_xgkick_uses_shared_ee_vpu_status() {
     pcsx360::EeCpu ee;
     ee.reset();
@@ -1385,8 +1485,9 @@ void test_vu1_xgkick_uses_shared_ee_vpu_status() {
           (ee.vu0().control(29U) & (1U << 12U)) != 0U &&
           ee.vu1().control(29U) == ee.vu0().control(29U),
           "VU1 XGKICK raises the shared EE-visible VPU_STAT BUSY bit");
-    ee.vu1().complete_xgkick();
-    check((ee.vu0().control(29U) & (1U << 12U)) == 0U,
+    ee.service_graphics(16U);
+    check(!ee.vu1().xgkick_pending() &&
+          (ee.vu0().control(29U) & (1U << 12U)) == 0U,
           "GIF acknowledgement clears the shared VPU_STAT BUSY bit");
 }
 
@@ -2172,6 +2273,9 @@ int main() {
     test_vu_status_clip_rng_and_vif_registers();
     test_gif_path1_decode_modes_and_vu1_wrapping();
     test_vu_efu_pipelines_xgkick_and_control_flags();
+    test_gs_renders_triangle_from_vu1_xgkick();
+    test_gif_path_arbitration_priority_and_non_preemption();
+    test_vu_xgkick_cycle_budget_and_end_interlock();
     test_vu1_xgkick_uses_shared_ee_vpu_status();
     test_vu_vf_interlocks_and_dual_issue_bypass();
     test_vu_micro_lowerop_integer_decode();

@@ -114,6 +114,8 @@ void VectorUnit::reset() noexcept {
     vi_ready_cycles_.fill(0U);
     xgkick_queue_.clear();
     xgkick_status_ = GifDecodeStatus::InvalidMemory;
+    next_xgkick_id_ = 1U;
+    xgkick_ready_cycle_ = 0U;
     vf_[0].lane = {0U, 0U, 0U, 0x3F800000U};
     vi_[kRegR] = 0x3F800000U;
     if (vu1_ && vpu_stat_owner_ != nullptr)
@@ -239,6 +241,13 @@ void VectorUnit::retire_pipelines() noexcept {
 void VectorUnit::flush_pipelines() noexcept {
     if (q_pipeline_.pending) micro_cycles_ = std::max(micro_cycles_, q_pipeline_.ready_cycle);
     if (p_pipeline_.pending) micro_cycles_ = std::max(micro_cycles_, p_pipeline_.ready_cycle);
+    wait_for_xgkick();
+    retire_pipelines();
+}
+
+void VectorUnit::wait_for_xgkick() noexcept {
+    if (micro_cycles_ < xgkick_ready_cycle_)
+        micro_cycles_ = xgkick_ready_cycle_;
     retire_pipelines();
 }
 
@@ -938,8 +947,9 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
             case 26U: // XTOP
                 if (it != 0U) vi_[it] = vif_top_;
                 return true;
-            case 27U: // XGKICK starts a real Path 1 GIF stream from VU1 data memory.
+            case 27U: // XGKICK reserves Path 1 transfer time after its issue cycle.
                 if (vu1_) {
+                    wait_for_xgkick();
                     const std::uint32_t address =
                         (static_cast<std::uint32_t>(vi_[is]) & 0x03FFU) * 16U;
                     GifTransfer transfer{};
@@ -948,6 +958,9 @@ bool VectorUnit::execute_lower(std::uint32_t instruction) noexcept {
                             std::span<const std::uint8_t>(data_memory_.data(), data_memory_size()),
                             address, transfer);
                         if (xgkick_status_ == GifDecodeStatus::Complete) {
+                            transfer.id = next_xgkick_id_++;
+                            xgkick_ready_cycle_ = micro_cycles_ +
+                                static_cast<std::uint64_t>(transfer.qword_count) * 2U;
                             xgkick_queue_.push_back(std::move(transfer));
                             vpu_stat_register() |= 1U << 12U;
                         }

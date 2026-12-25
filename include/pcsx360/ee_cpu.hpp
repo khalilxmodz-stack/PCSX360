@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pcsx360/gs.hpp"
 #include "pcsx360/memory.hpp"
 #include "pcsx360/vu.hpp"
 
@@ -95,6 +96,10 @@ public:
     [[nodiscard]] bool halted() const noexcept;
     [[nodiscard]] std::uint32_t last_instruction() const noexcept;
     [[nodiscard]] std::uint32_t last_instruction_pc() const noexcept;
+    void service_graphics(std::size_t gif_qword_budget = 32U) noexcept;
+    [[nodiscard]] GraphicsSynthesizer& gs() noexcept;
+    [[nodiscard]] const GraphicsSynthesizer& gs() const noexcept;
+
     [[nodiscard]] VectorUnit& vu0() noexcept;
     [[nodiscard]] const VectorUnit& vu0() const noexcept;
     [[nodiscard]] VectorUnit& vu1() noexcept;
@@ -144,6 +149,7 @@ private:
     std::array<std::uint32_t, 32> fpr_{};
     VectorUnit vu0_{false};
     VectorUnit vu1_{true};
+    GraphicsSynthesizer gs_{};
     std::uint32_t last_instruction_{};
     std::uint32_t last_instruction_pc_{};
     std::uint32_t fcr31_{0x01000001U};

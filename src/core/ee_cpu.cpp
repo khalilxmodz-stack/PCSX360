@@ -118,6 +118,27 @@ EeCpu::EeCpu() noexcept {
     vu1_.set_vpu_stat_owner(&vu0_);
 }
 
+GraphicsSynthesizer& EeCpu::gs() noexcept { return gs_; }
+const GraphicsSynthesizer& EeCpu::gs() const noexcept { return gs_; }
+
+void EeCpu::service_graphics(std::size_t gif_qword_budget) noexcept {
+    try {
+        if (const GifTransfer* transfer = vu1_.xgkick_transfer(); transfer != nullptr &&
+            !gs_.has_transfer(GifPathId::Path1, transfer->id))
+            (void)gs_.submit(GifPathId::Path1, *transfer);
+
+        (void)gs_.service(gif_qword_budget);
+        std::uint64_t completed_id = 0U;
+        while (gs_.take_completion(GifPathId::Path1, completed_id)) {
+            const GifTransfer* pending = vu1_.xgkick_transfer();
+            if (pending != nullptr && pending->id == completed_id)
+                vu1_.complete_xgkick();
+        }
+    } catch (...) {
+        // Host allocation failures must not unwind through the noexcept EE core.
+    }
+}
+
 void EeCpu::reset(std::uint32_t entry_point) noexcept {
     gpr_.fill(U128{});
     hi_ = {};
@@ -127,6 +148,7 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     fpr_.fill(0);
     vu0_.reset();
     vu1_.reset();
+    gs_.reset();
     last_instruction_ = 0U;
     last_instruction_pc_ = entry_point;
     fcr31_ = 0x01000001U;
@@ -1729,6 +1751,7 @@ EeStepStatus EeCpu::execute_memory(Ps2Memory& memory, std::uint32_t instruction,
 }
 
 EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
+    service_graphics(32U);
     if (halted_)
         return EeStepStatus::Halted;
 
