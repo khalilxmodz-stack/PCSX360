@@ -138,7 +138,6 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
                 static_cast<std::uint32_t>(immediate & 0x03FFU);
             const std::uint32_t wl = cycle_write_ == 0U ? 256U : cycle_write_;
             const std::uint32_t cl = cycle_length_ == 0U ? 256U : cycle_length_;
-            const std::uint32_t cycle_span = std::max(wl, cl);
             const std::uint8_t* const src = pending_.data() + command_end;
             std::size_t vectors_written = 0U;
 
@@ -167,13 +166,13 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
             };
 
             for (std::size_t vector_index = 0; vector_index < count; ++vector_index) {
+                // PCSX2's VIF loop writes every input vector. After WL
+                // writes it skips the CL-WL destination vectors, so the next
+                // group's base advances by CL rather than WL.
                 const std::uint32_t in_cycle =
-                    static_cast<std::uint32_t>(vector_index % cycle_span);
+                    static_cast<std::uint32_t>(vector_index % wl);
                 const std::uint32_t cycle_group =
-                    static_cast<std::uint32_t>(vector_index / cycle_span);
-                if (in_cycle >= wl)
-                    continue;
-
+                    static_cast<std::uint32_t>(vector_index / wl);
                 const std::uint32_t destination_index =
                     cycle_group * cl + in_cycle;
                 const std::uint32_t destination_address =
@@ -181,8 +180,7 @@ bool Vif1::process(VectorUnit& vu1, GraphicsSynthesizer& gs) {
                 VuVector current{};
                 (void)vu1.read_data128(destination_address * 16U, current);
 
-                const std::uint32_t mask_cycle =
-                    static_cast<std::uint32_t>(vector_index & 3U);
+                const std::uint32_t mask_cycle = std::min(in_cycle, 3U);
                 for (std::size_t component = 0; component < 4U; ++component) {
                     std::uint32_t value = 0U;
                     if (packed_5) {
