@@ -81,10 +81,12 @@ void write_local_pixel(std::vector<std::uint8_t>& memory,
         static_cast<std::uint32_t>(std::max(0, x)),
         static_cast<std::uint32_t>(std::max(0, y)), bp, bw, psm);
     const std::uint32_t value = read_local_pixel(memory, location);
-    if (psm == 0x01U)
-        return (value & 0x00FFFFFFU) |
-            (((((texa >> 15U) & 1U) == 0U) || (value & 0x00FFFFFFU) != 0U)
-                ? static_cast<std::uint32_t>(texa & 0xFFU) : 0U) << 24U);
+    if (psm == 0x01U) {
+        const std::uint32_t alpha =
+            ((((texa >> 15U) & 1U) == 0U) || (value & 0x00FFFFFFU) != 0U)
+                ? static_cast<std::uint32_t>(texa & 0xFFU) : 0U;
+        return (value & 0x00FFFFFFU) | (alpha << 24U);
+    }
     if (psm == 0x02U || psm == 0x0AU)
         return expand_16(value, texa);
 
