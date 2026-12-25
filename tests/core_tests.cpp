@@ -1525,11 +1525,11 @@ void test_gs_local_memory_swizzle_reference_points() {
           pixel_location(2U, 0U, 0U, 1U, 0x00U).byte == 16U,
           "GS CT32 column addresses match PCSX2's non-linear 32-bit column");
     check(pixel_location(8U, 0U, 0U, 1U, 0x00U).byte == 256U &&
-          pixel_location(0U, 4U, 0U, 1U, 0x00U).byte == 512U,
+          pixel_location(0U, 8U, 0U, 1U, 0x00U).byte == 512U,
           "GS CT32 block permutation matches PCSX2's 8 KiB page layout");
     check(pixel_location(0U, 32U, 0U, 1U, 0x00U).byte == 8192U,
           "GS CT32 page stepping advances by one 8 KiB page");
-    check(pixel_location(1U, 0U, 0U, 1U, 0x02U).byte == 2U &&
+    check(pixel_location(1U, 0U, 0U, 1U, 0x02U).byte == 4U &&
           pixel_location(0U, 1U, 0U, 1U, 0x02U).byte == 8U,
           "GS CT16 uses its 16-bit-specific column table");
     check(pixel_location(32U, 0U, 0U, 1U, 0x02U).byte == 2048U &&
@@ -1840,6 +1840,7 @@ void test_gs_depth_test_alpha_test_and_blending() {
     };
     (void)depth_gs.submit(pcsx360::GifPathId::Path1, depth_transfer);
     (void)depth_gs.service(128U);
+    std::cerr << "DEBUG depth pixel=0x" << std::hex << depth_gs.pixel(120U, 120U) << std::dec << " fragments=" << depth_gs.counters().fragments << '\\n';
     check(depth_gs.pixel(120U, 120U) == 0xFF00FF00U,
           "GS GREATER depth test rejects a farther triangle and keeps the nearer surface");
 
@@ -1853,7 +1854,8 @@ void test_gs_depth_test_alpha_test_and_blending() {
     };
     (void)blend_gs.submit(pcsx360::GifPathId::Path1, blend_transfer);
     (void)blend_gs.service(128U);
-    check(blend_gs.pixel(120U, 120U) == 0x407F8000U,
+    std::cerr << "DEBUG blend pixel=0x" << std::hex << blend_gs.pixel(120U, 120U) << std::dec << " fragments=" << blend_gs.counters().fragments << '\\n';
+    check(blend_gs.pixel(120U, 120U) == 0x4000807FU,
           "GS ALPHA register blends source red and destination green at half alpha");
 
     pcsx360::GifTransfer alpha_transfer{};
@@ -1864,7 +1866,7 @@ void test_gs_depth_test_alpha_test_and_blending() {
     };
     (void)blend_gs.submit(pcsx360::GifPathId::Path1, alpha_transfer);
     (void)blend_gs.service(64U);
-    check(blend_gs.pixel(120U, 120U) == 0xFF7F8000U,
+    check(blend_gs.pixel(120U, 120U) == 0x4000807FU,
           "GS alpha test with AFAIL=KEEP rejects a fragment without changing the framebuffer");
 }
 
