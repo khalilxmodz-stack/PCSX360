@@ -1,6 +1,8 @@
 #pragma once
 
+#include "pcsx360/dmac.hpp"
 #include "pcsx360/gs.hpp"
+#include "pcsx360/vif.hpp"
 #include "pcsx360/memory.hpp"
 #include "pcsx360/vu.hpp"
 
@@ -97,6 +99,10 @@ public:
     [[nodiscard]] std::uint32_t last_instruction() const noexcept;
     [[nodiscard]] std::uint32_t last_instruction_pc() const noexcept;
     void service_graphics(std::size_t gif_qword_budget = 32U) noexcept;
+    [[nodiscard]] std::size_t service_dma(Ps2Memory& memory,
+                                          std::size_t qword_budget = 32U) noexcept;
+    [[nodiscard]] Dmac& dmac() noexcept { return dmac_; }
+    [[nodiscard]] Vif1& vif1() noexcept { return vif1_; }
     [[nodiscard]] GraphicsSynthesizer& gs() noexcept;
     [[nodiscard]] const GraphicsSynthesizer& gs() const noexcept;
 
@@ -150,6 +156,8 @@ private:
     VectorUnit vu0_{false};
     VectorUnit vu1_{true};
     GraphicsSynthesizer gs_{};
+    Vif1 vif1_{};
+    Dmac dmac_{};
     std::uint32_t last_instruction_{};
     std::uint32_t last_instruction_pc_{};
     std::uint32_t fcr31_{0x01000001U};

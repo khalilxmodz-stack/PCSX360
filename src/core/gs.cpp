@@ -32,7 +32,8 @@ namespace {
 } // namespace
 
 GraphicsSynthesizer::GraphicsSynthesizer()
-    : framebuffer_(static_cast<std::size_t>(kFramebufferWidth) * kFramebufferHeight, 0U) {
+    : framebuffer_(static_cast<std::size_t>(kFramebufferWidth) * kFramebufferHeight, 0U),
+      local_memory_(4U * 1024U * 1024U, 0U) {
     reset();
 }
 
@@ -55,6 +56,12 @@ void GraphicsSynthesizer::reset() {
     counters_ = {};
     completion_history_.clear();
     std::fill(framebuffer_.begin(), framebuffer_.end(), 0U);
+    std::fill(local_memory_.begin(), local_memory_.end(), 0U);
+    current_u_ = 0U;
+    current_v_ = 0U;
+    transfer_direction_ = 3U;
+    image_pixel_cursor_ = 0U;
+    image_pixels_remaining_ = 0U;
 
     const std::uint64_t scissor =
         (static_cast<std::uint64_t>(kFramebufferWidth - 1U) << 16U) |
@@ -191,6 +198,7 @@ void GraphicsSynthesizer::consume_packet_payload(const GifPacket& packet,
                                                    std::size_t payload_index) {
     if (packet.tag.format == GifFormat::Image || packet.tag.format == GifFormat::Image2) {
         ++counters_.image_qwords;
+        consume_image_payload(packet, payload_index);
         return;
     }
     const GifQword& value = packet.payload[payload_index];
@@ -198,6 +206,48 @@ void GraphicsSynthesizer::consume_packet_payload(const GifPacket& packet,
         consume_packed_register(packet, payload_index, value);
     else if (packet.tag.format == GifFormat::RegisterList)
         consume_register_list(packet, payload_index, value);
+}
+
+void GraphicsSynthesizer::consume_image_payload(const GifPacket& packet,
+                                                  std::size_t payload_index) {
+    if (transfer_direction_ != 0U || image_pixels_remaining_ == 0U)
+        return;
+
+    const std::uint64_t blit = registers_[0x50U];
+    const std::uint32_t base = static_cast<std::uint32_t>((blit >> 32U) & 0x3FFFU) * 256U;
+    const std::uint32_t width_units = static_cast<std::uint32_t>((blit >> 48U) & 0x3FU);
+    const std::uint32_t pitch = width_units == 0U ? 64U : width_units * 64U;
+    const std::uint32_t psm = static_cast<std::uint32_t>((blit >> 56U) & 0x3FU);
+    if (psm != 0x00U && psm != 0x01U)
+        return;
+
+    const std::uint64_t position = registers_[0x51U];
+    const std::uint32_t dst_x = static_cast<std::uint32_t>((position >> 32U) & 0x7FFU);
+    const std::uint32_t dst_y = static_cast<std::uint32_t>((position >> 48U) & 0x7FFU);
+    const std::uint64_t region = registers_[0x52U];
+    const std::uint32_t width = static_cast<std::uint32_t>(region & 0xFFFU);
+    const std::uint32_t height = static_cast<std::uint32_t>((region >> 32U) & 0xFFFU);
+    if (width == 0U || height == 0U)
+        return;
+
+    const GifQword& data = packet.payload[payload_index];
+    for (std::uint32_t lane = 0U; lane < 4U && image_pixels_remaining_ != 0U; ++lane) {
+        const std::uint32_t pixel = data[lane];
+        const std::size_t row = image_pixel_cursor_ / width;
+        const std::size_t column = image_pixel_cursor_ % width;
+        if (row >= height)
+            break;
+        const std::size_t destination =
+            (static_cast<std::size_t>(base) +
+             ((static_cast<std::size_t>(dst_y) + row) * pitch +
+              static_cast<std::size_t>(dst_x) + column) * 4U) % local_memory_.size();
+        for (unsigned int byte = 0U; byte < 4U; ++byte)
+            local_memory_[(destination + byte) % local_memory_.size()] =
+                static_cast<std::uint8_t>(pixel >> (byte * 8U));
+        ++image_pixel_cursor_;
+        --image_pixels_remaining_;
+        counters_.texture_upload_bytes += 4U;
+    }
 }
 
 void GraphicsSynthesizer::consume_packed_register(const GifPacket& packet,
@@ -254,6 +304,17 @@ void GraphicsSynthesizer::write_register64(std::uint8_t address, std::uint64_t v
         registers_[address] = value;
         current_color_ = static_cast<std::uint32_t>(value);
         break;
+    case 0x02U: { // ST
+        registers_[address] = value;
+        current_u_ = value == 0U ? 0U : static_cast<std::uint32_t>(value);
+        current_v_ = static_cast<std::uint32_t>(value >> 32U);
+        break;
+    }
+    case 0x03U: // UV, 10.4 fixed-point coordinates.
+        registers_[address] = value;
+        current_u_ = static_cast<std::uint32_t>(value & 0x3FFFU);
+        current_v_ = static_cast<std::uint32_t>((value >> 16U) & 0x3FFFU);
+        break;
     case 0x04U:
     case 0x05U:
         registers_[address] = value;
@@ -264,6 +325,17 @@ void GraphicsSynthesizer::write_register64(std::uint8_t address, std::uint64_t v
         registers_[address] = value;
         break;
     case 0x0FU:
+        break;
+    case 0x53U: // TRXDIR: host-to-local starts an image upload.
+        registers_[address] = value;
+        transfer_direction_ = static_cast<std::uint32_t>(value & 3U);
+        if (transfer_direction_ == 0U) {
+            image_pixel_cursor_ = 0U;
+            const std::uint64_t region = registers_[0x52U];
+            image_pixels_remaining_ =
+                static_cast<std::size_t>(region & 0xFFFU) *
+                static_cast<std::size_t>((region >> 32U) & 0xFFFU);
+        }
         break;
     default:
         registers_[address] = value;
@@ -283,6 +355,18 @@ void GraphicsSynthesizer::write_register_packed(std::uint8_t address,
         registers_[address] = static_cast<std::uint64_t>(value[0]) |
                               (static_cast<std::uint64_t>(value[1]) << 32U);
         current_color_ = value[0];
+        break;
+    case 0x02U:
+        registers_[address] = static_cast<std::uint64_t>(value[0]) |
+                              (static_cast<std::uint64_t>(value[1]) << 32U);
+        current_u_ = value[0];
+        current_v_ = value[1];
+        break;
+    case 0x03U:
+        registers_[address] = static_cast<std::uint64_t>(value[0]) |
+                              (static_cast<std::uint64_t>(value[1]) << 32U);
+        current_u_ = value[0] & 0x3FFFU;
+        current_v_ = (value[0] >> 16U) & 0x3FFFU;
         break;
     case 0x04U:
     case 0x05U:
@@ -321,6 +405,8 @@ void GraphicsSynthesizer::push_vertex(const GifQword& value) {
     Vertex vertex{};
     vertex.x = static_cast<double>(x) / 16.0;
     vertex.y = static_cast<double>(y) / 16.0;
+    vertex.u = static_cast<double>(current_u_) / 16.0;
+    vertex.v = static_cast<double>(current_v_) / 16.0;
     vertex.z = value[1];
     vertex.color = current_color_;
     assemble_primitive(vertex);
@@ -466,6 +552,68 @@ void GraphicsSynthesizer::draw_line(const Vertex& a, const Vertex& b) {
     }
 }
 
+std::uint32_t GraphicsSynthesizer::texture_sample(double u, double v) {
+    const std::uint32_t context = (current_prim_ >> 9U) & 1U;
+    const std::uint64_t tex0 = registers_[0x06U + context];
+    const std::uint32_t psm = static_cast<std::uint32_t>((tex0 >> 20U) & 0x3FU);
+    const std::uint32_t tw = static_cast<std::uint32_t>((tex0 >> 26U) & 0x0FU);
+    const std::uint32_t th = static_cast<std::uint32_t>((tex0 >> 30U) & 0x0FU);
+    const std::uint32_t width = 1U << tw;
+    const std::uint32_t height = 1U << th;
+    const std::uint32_t tbp = static_cast<std::uint32_t>(tex0 & 0x3FFFU) * 256U;
+    const std::uint32_t tbw = static_cast<std::uint32_t>((tex0 >> 14U) & 0x3FU);
+    const std::uint32_t pitch = tbw == 0U ? width : tbw * 64U;
+    const std::uint64_t clamp = registers_[0x08U + context];
+    const std::uint32_t mode_u = static_cast<std::uint32_t>(clamp & 3U);
+    const std::uint32_t min_u = static_cast<std::uint32_t>((clamp >> 4U) & 0x3FFU);
+    const std::uint32_t max_u = static_cast<std::uint32_t>((clamp >> 14U) & 0x3FFU);
+    const std::uint32_t mode_v = static_cast<std::uint32_t>((clamp >> 24U) & 3U);
+    const std::uint32_t min_v = static_cast<std::uint32_t>((clamp >> 28U) & 0x3FFU);
+    const std::uint32_t max_v = static_cast<std::uint32_t>((clamp >> 38U) & 0x3FFU);
+
+    const auto address_coordinate = [](double coordinate, std::uint32_t extent,
+                                       std::uint32_t mode, std::uint32_t minimum,
+                                       std::uint32_t maximum) {
+        int value = static_cast<int>(std::floor(coordinate));
+        const int size = static_cast<int>(std::max(1U, extent));
+        if (mode == 0U) {
+            value %= size;
+            if (value < 0) value += size;
+            return value;
+        }
+        if (mode == 2U)
+            return std::clamp(value, static_cast<int>(minimum),
+                              static_cast<int>(std::max(minimum, maximum)));
+        return std::clamp(value, 0, size - 1);
+    };
+    const int x = address_coordinate(u, width, mode_u, min_u, max_u);
+    const int y = address_coordinate(v, height, mode_v, min_v, max_v);
+    const std::size_t address =
+        (static_cast<std::size_t>(tbp) +
+         (static_cast<std::size_t>(y) * pitch + static_cast<std::size_t>(x)) * 4U) %
+        local_memory_.size();
+    const auto read_byte = [&](std::size_t offset) {
+        return static_cast<std::uint32_t>(local_memory_[(address + offset) % local_memory_.size()]);
+    };
+
+    std::uint32_t color = read_byte(0U) | (read_byte(1U) << 8U) |
+                          (read_byte(2U) << 16U) | (read_byte(3U) << 24U);
+    if (psm == 0x01U)
+        color = (color & 0x00FFFFFFU) | 0x80000000U;
+    else if (psm == 0x02U) {
+        const std::uint32_t value = color & 0xFFFFU;
+        const std::uint32_t r = (value & 0x1FU) * 255U / 31U;
+        const std::uint32_t g = ((value >> 5U) & 0x1FU) * 255U / 31U;
+        const std::uint32_t b = ((value >> 10U) & 0x1FU) * 255U / 31U;
+        color = r | (g << 8U) | (b << 16U) |
+                (((value >> 15U) & 1U) != 0U ? 0xFF000000U : 0U);
+    } else if (psm != 0x00U) {
+        return 0xFFFFFFFFU;
+    }
+    ++counters_.texture_samples;
+    return color;
+}
+
 void GraphicsSynthesizer::draw_triangle(Vertex a, Vertex b, Vertex c) {
     double area = edge(a.x, a.y, b.x, b.y, c.x, c.y);
     if (std::fabs(area) < 0.0001)
@@ -495,9 +643,27 @@ void GraphicsSynthesizer::draw_triangle(Vertex a, Vertex b, Vertex c) {
             constexpr double tolerance = -1.0e-9;
             if (wa < tolerance || wb < tolerance || wc < tolerance)
                 continue;
-            const std::uint32_t color = gouraud
+            std::uint32_t color = gouraud
                 ? interpolate_color(a.color, b.color, c.color, wa, wb, wc)
                 : a.color;
+            if ((current_prim_ & (1U << 4U)) != 0U) {
+                const double u = a.u * wa + b.u * wb + c.u * wc;
+                const double v = a.v * wa + b.v * wb + c.v * wc;
+                const std::uint32_t texel = texture_sample(u, v);
+                const std::uint32_t tfx = static_cast<std::uint32_t>(
+                    (registers_[0x06U + ((current_prim_ >> 9U) & 1U)] >> 35U) & 3U);
+                if (tfx == 1U) { // DECAL
+                    color = (texel & 0x00FFFFFFU) | (color & 0xFF000000U);
+                } else { // MODULATE is the default texture function.
+                    std::uint32_t modulated = 0U;
+                    for (unsigned int shift : {0U, 8U, 16U, 24U}) {
+                        const std::uint32_t tc = (texel >> shift) & 0xFFU;
+                        const std::uint32_t vc = (color >> shift) & 0xFFU;
+                        modulated |= std::min(255U, (tc * vc) / 128U) << shift;
+                    }
+                    color = modulated;
+                }
+            }
             plot(x, y, color);
         }
     }
@@ -508,9 +674,23 @@ void GraphicsSynthesizer::draw_sprite(const Vertex& a, const Vertex& b) {
     const int x1 = static_cast<int>(std::ceil(std::max(a.x, b.x)));
     const int y0 = static_cast<int>(std::floor(std::min(a.y, b.y)));
     const int y1 = static_cast<int>(std::ceil(std::max(a.y, b.y)));
-    for (int y = y0; y <= y1; ++y)
-        for (int x = x0; x <= x1; ++x)
-            plot(x, y, a.color);
+    const bool textured = (current_prim_ & (1U << 4U)) != 0U;
+    const double width = std::max(1.0, b.x - a.x);
+    const double height = std::max(1.0, b.y - a.y);
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            std::uint32_t color = a.color;
+            if (textured) {
+                const double tx = static_cast<double>(x) - a.x;
+                const double ty = static_cast<double>(y) - a.y;
+                const std::uint32_t texel = texture_sample(
+                    a.u + (b.u - a.u) * tx / width,
+                    a.v + (b.v - a.v) * ty / height);
+                color = texel;
+            }
+            plot(x, y, color);
+        }
+    }
 }
 
 } // namespace pcsx360

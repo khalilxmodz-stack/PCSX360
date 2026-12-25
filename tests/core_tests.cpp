@@ -1440,6 +1440,206 @@ void test_gif_path_arbitration_priority_and_non_preemption() {
           "GIF arbiter preserves active transfers and selects Path 1 before Path 2 before Path 3");
 }
 
+void test_vif1_direct_and_dmac_vif1_path2() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu ee;
+    ee.reset();
+
+    std::array<std::uint32_t, 28> gif_words{};
+    gif_words[0] = 3U | 0x8000U;
+    gif_words[1] = (1U << 14U) | (3U << 15U) | (2U << 28U);
+    gif_words[2] = 0x51U;
+    const std::array<std::uint32_t, 3> xs{{1600U, 3200U, 1600U}};
+    const std::array<std::uint32_t, 3> ys{{1600U, 1600U, 3200U}};
+    for (std::size_t vertex = 0; vertex < 3U; ++vertex) {
+        const std::size_t rgba = 4U + vertex * 8U;
+        const std::size_t xyz = rgba + 4U;
+        gif_words[rgba] = 0xFF0000FFU;
+        gif_words[xyz] = xs[vertex] | (ys[vertex] << 16U);
+    }
+
+    std::array<std::uint8_t, 128> vif_stream{};
+    store_le32(vif_stream, 0U, 0x50000007U); // DIRECT QWC=7
+    for (std::size_t i = 0; i < gif_words.size(); ++i)
+        store_le32(vif_stream, 4U + i * 4U, gif_words[i]);
+
+    constexpr std::uint32_t source_address = 0x1000U;
+    for (std::size_t qword = 0; qword < vif_stream.size() / 16U; ++qword) {
+        std::uint64_t low = 0U;
+        std::uint64_t high = 0U;
+        for (unsigned int byte = 0; byte < 8U; ++byte) {
+            low |= static_cast<std::uint64_t>(vif_stream[qword * 16U + byte]) << (byte * 8U);
+            high |= static_cast<std::uint64_t>(vif_stream[qword * 16U + 8U + byte]) << (byte * 8U);
+        }
+        check(memory.write128(source_address + static_cast<std::uint32_t>(qword * 16U),
+                              low, high),
+              "test VIF command stream is written to EE RAM");
+    }
+
+    check(memory.write32(pcsx360::Dmac::kVif1ChannelBase, pcsx360::Dmac::kChcrStr) &&
+          memory.write32(pcsx360::Dmac::kVif1ChannelBase + 0x10U, source_address) &&
+          memory.write32(pcsx360::Dmac::kVif1ChannelBase + 0x20U, 8U),
+          "EE programs VIF1 DMA channel CHCR/MADR/QWC registers");
+    check(ee.service_dma(memory, 16U) == 8U,
+          "DMAC transfers eight qwords from RAM into the VIF1 command parser");
+    std::uint32_t chcr = 0U;
+    check(memory.read32(pcsx360::Dmac::kVif1ChannelBase, chcr) &&
+          (chcr & pcsx360::Dmac::kChcrStr) == 0U,
+          "VIF1 DMA clears STR after the programmed QWC completes");
+
+    ee.service_graphics(64U);
+    check(ee.vif1().counters().direct_commands == 1U &&
+          ee.vif1().counters().direct_qwords == 7U,
+          "VIF1 DIRECT forwards its GIF payload onto GIF Path 2");
+    check(ee.gs().pixel(120U, 120U) == 0xFF0000FFU &&
+          ee.gs().counters().primitives == 1U,
+          "VIF1 Path 2 reaches the GS consumer and rasterizes its triangle");
+    check(ee.dmac().counters().vif1_qwords == 8U,
+          "DMAC exposes the completed VIF1 transfer count");
+}
+
+void test_vif1_unpack_v4_32_to_vu1_data_memory() {
+    pcsx360::EeCpu ee;
+    ee.reset();
+    std::array<std::uint8_t, 20> stream{};
+    store_le32(stream, 0U, 0x6C010005U); // UNPACK V4_32, NUM=1, address=5
+    store_le32(stream, 4U, 0x3F800000U);
+    store_le32(stream, 8U, 0x40000000U);
+    store_le32(stream, 12U, 0x40400000U);
+    store_le32(stream, 16U, 0x40800000U);
+    check(ee.vif1().feed(stream, ee.vu1(), ee.gs()),
+          "VIF1 accepts a V4_32 UNPACK command");
+    pcsx360::VuVector value{};
+    check(ee.vu1().read_data128(0x50U, value) &&
+          value.lane[0] == 0x3F800000U &&
+          value.lane[1] == 0x40000000U &&
+          value.lane[2] == 0x40400000U &&
+          value.lane[3] == 0x40800000U &&
+          ee.vif1().counters().unpack_vectors == 1U,
+          "VIF1 UNPACK writes one complete vector into VU1 data memory");
+}
+
+void test_dmac_gif_chain_path3() {
+    pcsx360::Ps2Memory memory;
+    pcsx360::EeCpu ee;
+    ee.reset();
+
+    std::array<std::uint32_t, 28> gif_words{};
+    gif_words[0] = 3U | 0x8000U;
+    gif_words[1] = (1U << 14U) | (3U << 15U) | (2U << 28U);
+    gif_words[2] = 0x51U;
+    const std::array<std::uint32_t, 3> xs{{1600U, 3200U, 1600U}};
+    const std::array<std::uint32_t, 3> ys{{1600U, 1600U, 3200U}};
+    for (std::size_t vertex = 0; vertex < 3U; ++vertex) {
+        gif_words[4U + vertex * 8U] = 0xFF00FF00U;
+        gif_words[8U + vertex * 8U] =
+            xs[vertex] | (ys[vertex] << 16U);
+    }
+
+    constexpr std::uint32_t chain_base = 0x2000U;
+    check(memory.write128(chain_base, 7U | (1U << 28U), 0U),
+          "DMAC CNT chain tag declares seven following GIF qwords");
+    for (std::size_t qword = 0; qword < 7U; ++qword) {
+        const std::size_t offset = qword * 4U;
+        const std::uint64_t low = static_cast<std::uint64_t>(gif_words[offset]) |
+                                  (static_cast<std::uint64_t>(gif_words[offset + 1U]) << 32U);
+        const std::uint64_t high = static_cast<std::uint64_t>(gif_words[offset + 2U]) |
+                                   (static_cast<std::uint64_t>(gif_words[offset + 3U]) << 32U);
+        check(memory.write128(chain_base + 16U + static_cast<std::uint32_t>(qword * 16U),
+                              low, high),
+              "DMAC chain payload qword is stored in main RAM");
+    }
+    const std::uint32_t end_tag_address = chain_base + 16U + 7U * 16U;
+    check(memory.write128(end_tag_address, 7U << 28U, 0U),
+          "DMAC chain terminates at an END tag");
+
+    check(memory.write32(pcsx360::Dmac::kGifChannelBase,
+                         pcsx360::Dmac::kChcrStr | (1U << 2U)) &&
+          memory.write32(pcsx360::Dmac::kGifChannelBase + 0x30U, chain_base),
+          "EE starts GIF channel DMA in chain mode");
+    check(ee.service_dma(memory, 32U) == 7U,
+          "GIF DMA follows CNT payload qwords and consumes the END tag");
+    ee.service_graphics(64U);
+    check(ee.dmac().counters().chain_tags == 2U &&
+          ee.dmac().counters().gif_qwords == 7U,
+          "DMAC processes both CNT and END chain tags");
+    check(ee.gs().pixel(120U, 120U) == 0xFF00FF00U &&
+          ee.gs().counters().primitives == 1U,
+          "GIF channel Path 3 feeds the GS and draws a green triangle");
+}
+
+void test_gs_texture_upload_and_sampling() {
+    pcsx360::GraphicsSynthesizer gs;
+    pcsx360::GifTransfer transfer{};
+    transfer.id = 0x555U;
+
+    pcsx360::GifPacket setup{};
+    setup.tag.format = pcsx360::GifFormat::Packed;
+    setup.tag.nloop = 5U;
+    setup.tag.nreg = 1U;
+    setup.tag.registers[0] = 0x0EU; // A+D
+    setup.tag.payload_qwords = 5U;
+    const auto ad = [](std::uint64_t value, std::uint8_t address) {
+        return pcsx360::GifQword{{
+            static_cast<std::uint32_t>(value),
+            static_cast<std::uint32_t>(value >> 32U),
+            address, 0U
+        }};
+    };
+    const std::uint64_t bitbltbuf = 1ULL << 48U; // DBW=1, PSMCT32, DBP=0.
+    const std::uint64_t trxreg = 2ULL | (2ULL << 32U);
+    const std::uint64_t tex0 = (1ULL << 14U) | (1ULL << 26U) |
+                              (1ULL << 30U) | (1ULL << 34U);
+    setup.payload = {
+        ad(bitbltbuf, 0x50U),
+        ad(0U, 0x51U),
+        ad(trxreg, 0x52U),
+        ad(0U, 0x53U),
+        ad(tex0, 0x06U)
+    };
+
+    pcsx360::GifPacket image{};
+    image.tag.format = pcsx360::GifFormat::Image;
+    image.tag.nloop = 1U;
+    image.tag.payload_qwords = 1U;
+    image.payload.push_back({0xFF0000FFU, 0xFF00FF00U,
+                             0xFFFF0000U, 0xFFFFFFFFU});
+
+    pcsx360::GifPacket triangle{};
+    triangle.tag.format = pcsx360::GifFormat::Packed;
+    triangle.tag.nloop = 3U;
+    triangle.tag.nreg = 3U;
+    triangle.tag.pre = true;
+    triangle.tag.prim = 3U | (1U << 4U); // Triangle list + texture mapping.
+    triangle.tag.registers[0] = 1U; // RGBAQ
+    triangle.tag.registers[1] = 3U; // UV
+    triangle.tag.registers[2] = 5U; // XYZ2
+    triangle.tag.payload_qwords = 9U;
+    const std::array<std::uint32_t, 3> xy{{
+        1600U | (1600U << 16U),
+        2112U | (1600U << 16U),
+        1600U | (2112U << 16U)
+    }};
+    const std::array<std::uint32_t, 3> uv{{0U, 32U, 32U << 16U}};
+    for (std::size_t vertex = 0; vertex < 3U; ++vertex) {
+        triangle.payload.push_back({0xFFFFFFFFU, 0U, 0U, 0U});
+        triangle.payload.push_back({uv[vertex], 0U, 0U, 0U});
+        triangle.payload.push_back({xy[vertex], 0U, 0U, 0U});
+    }
+
+    transfer.packets = {setup, image, triangle};
+    transfer.qword_count = 1U + 5U + 1U + 1U + 9U;
+    check(gs.submit(pcsx360::GifPathId::Path1, transfer),
+          "GS accepts A+D texture setup, IMAGE upload and textured triangle packets");
+    (void)gs.service(64U);
+    check(gs.counters().texture_upload_bytes == 16U,
+          "IMAGE payload uploads all four RGBA32 texels into GS local memory");
+    check(gs.counters().texture_samples > 0U,
+          "textured rasterization invokes the GS texture sampler");
+    check(gs.pixel(123U, 102U) == 0xFF00FF00U,
+          "UV interpolation samples the green texel in the uploaded texture");
+}
+
 void test_vu_xgkick_cycle_budget_and_end_interlock() {
     pcsx360::VectorUnit vu1(true);
     const pcsx360::GifQword tag{{0x8002U, 1U << 28U, 0xEU, 0U}};
@@ -2276,6 +2476,10 @@ int main() {
     test_vu_status_clip_rng_and_vif_registers();
     test_gif_path1_decode_modes_and_vu1_wrapping();
     test_vu_efu_pipelines_xgkick_and_control_flags();
+    test_gs_texture_upload_and_sampling();
+    test_vif1_direct_and_dmac_vif1_path2();
+    test_dmac_gif_chain_path3();
+    test_vif1_unpack_v4_32_to_vu1_data_memory();
     test_gs_renders_triangle_from_vu1_xgkick();
     test_gif_path_arbitration_priority_and_non_preemption();
     test_vu_xgkick_cycle_budget_and_end_interlock();

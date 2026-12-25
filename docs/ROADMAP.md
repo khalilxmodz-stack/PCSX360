@@ -43,7 +43,7 @@
 - [x] Share VU1 run/event/XGKICK status bits through the EE-visible VPU_STAT register, matching the VU0-owned status register behavior.
 - [x] Add pinned-PCSX2-source-checked VU0/VU1 arithmetic differential vectors for ADD, MUL and SUB across masks, floating-point edge cases and deterministic random inputs.
 - [x] Add a GS GIF consumer for PRIM/RGBAQ/XYZ2 and A+D register writes, plus a bounded software framebuffer path for untextured points, lines, triangles and sprites.
-- [x] Add Path 1 > Path 2 > Path 3 arbitration for submitted GIF transfers, non-preemptive active transfers, bounded queues and qword-budgeted service; VIF1/DMA producers remain to be connected.
+- [x] Add Path 1 > Path 2 > Path 3 arbitration for submitted GIF transfers, non-preemptive active transfers, bounded queues and qword-budgeted service; connect VIF1 DIRECT and GIF DMAC producers to Path 2 and Path 3.
 - [x] Charge XGKICK's issue cycle and two GS cycles per transferred qword, with transfer waits at a subsequent XGKICK or VU end boundary.
 - [ ] Expand VU differential coverage to the complete upper/lower opcode tables and model per-instruction PCSX2 timing, Q/P/EFU edge cases and all VI/VF interlocks.
 - [ ] IOP R3000A interpreter.

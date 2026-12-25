@@ -23,6 +23,8 @@ struct GsCounters final {
     std::uint64_t image_qwords{};
     std::uint64_t primitives{};
     std::uint64_t fragments{};
+    std::uint64_t texture_upload_bytes{};
+    std::uint64_t texture_samples{};
     std::uint64_t rejected_transfers{};
 };
 
@@ -56,6 +58,8 @@ private:
     struct Vertex final {
         double x{};
         double y{};
+        double u{};
+        double v{};
         std::uint32_t z{};
         std::uint32_t color{};
     };
@@ -75,6 +79,8 @@ private:
     [[nodiscard]] bool select_next_transfer();
     void finish_active_transfer();
     void consume_packet_payload(const GifPacket& packet, std::size_t payload_index);
+    void consume_image_payload(const GifPacket& packet, std::size_t payload_index);
+    [[nodiscard]] std::uint32_t texture_sample(double u, double v);
     void consume_packed_register(const GifPacket& packet, std::size_t entry_index,
                                  const GifQword& value);
     void consume_register_list(const GifPacket& packet, std::size_t entry_index,
@@ -96,6 +102,7 @@ private:
 
     std::array<std::uint64_t, 256> registers_{};
     std::vector<std::uint32_t> framebuffer_{};
+    std::vector<std::uint8_t> local_memory_{};
     std::array<std::deque<QueuedTransfer>, 3> path_queues_{};
     std::deque<CompletedTransfer> completed_{};
     QueuedTransfer active_transfer_{};
@@ -109,6 +116,11 @@ private:
     bool primitive_previous_valid_{};
     std::uint32_t current_prim_{};
     std::uint32_t current_color_{0xFFFFFFFFU};
+    std::uint32_t current_u_{};
+    std::uint32_t current_v_{};
+    std::uint32_t transfer_direction_{3U};
+    std::size_t image_pixel_cursor_{};
+    std::size_t image_pixels_remaining_{};
     GsCounters counters_{};
     std::vector<GifPathId> completion_history_{};
 };

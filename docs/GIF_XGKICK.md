@@ -1,21 +1,30 @@
-# GIF Path 1, XGKICK and the first GS consumer
+# GIF, VIF1, DMAC, XGKICK and GS
 
-PCSX360 decodes the GIF stream produced by VU1 XGKICK and submits it to a deterministic software GS consumer.
+PCSX360 now has an initial device path from VU1 XGKICK, VIF1 DMA and GIF DMA into a software Graphics Synthesizer.
 
-## Current behavior
+## Input paths
 
-- XGKICK derives its source address from VI[Is] in 16-byte qword units and wraps the address within VU1's 16 KiB data-memory ring.
-- The Path 1 reader decodes GIFtag fields (NLOOP, EOP, PRE, PRIM, FLG, NREG and register descriptors) and snapshots every packet payload.
-- PACKED, REGLIST, IMAGE and IMAGE2 payload sizes use the formulas checked against the pinned PCSX2 GIF source.
-- PACKED and REGLIST register streams are consumed. A+D records write the addressed GS register; PRE applies the GIFtag PRIM value.
-- The first software renderer handles untextured points, lines, line strips, triangle lists, triangle strips/fans and sprites. RGBAQ colour is carried into XYZ2/XYZF2 vertices, XYOFFSET and SCISSOR are applied, and fragments are written to a 640x448 RGBA framebuffer.
-- IMAGE/IMAGE2 qwords are consumed and counted, but texture upload and texture sampling are not implemented.
-- Path arbitration chooses Path 1 before Path 2 before Path 3 when the bus becomes idle. The active transfer is non-preemptive until its EOP boundary. Submission queues are bounded and service consumes a caller-supplied qword budget.
-- Path 2 and Path 3 can be submitted to the arbiter, but VIF1 and DMAC producers are not yet connected because those engines are still incomplete.
-- VU1 XGKICK BUSY remains asserted until the GS consumer reports completion. The VU timing model accounts for the XGKICK issue cycle and two GS cycles per transferred qword, draining that reservation at a subsequent XGKICK or VU end boundary.
+- **Path 1:** VU1 XGKICK decodes the VU1 data-memory ring and queues the snapshotted GIF transfer.
+- **Path 2:** DMAC channel 1 reads EE RAM into the VIF1 parser. VIF1 DIRECT/DIRECTHL decodes the contained GIF stream and submits it to Path 2.
+- **Path 3:** DMAC channel 2 forwards raw GIF qwords directly from EE RAM and submits the decoded stream to Path 3.
+- DMAC supports normal QWC transfers and the common chain tags REFE, CNT, NEXT, REF/REFS, CALL, RET and END. CALL nesting is one level; REFS stall logic, DMA priority/stall control and other channels remain incomplete.
+- VIF1 currently supports DIRECT/DIRECTHL, V4_32 UNPACK to VU1 data memory, MPG, MSCAL/MSCALF/MSCNT, STCYCL, BASE, OFFSET and ITOP. Remaining UNPACK formats, compression and VIF interrupt/status details are not yet implemented.
 
-## Deliberate boundary
+## GS consumer
 
-This is the first executable GS rendering slice, not a complete PS2 Graphics Synthesizer or a PCSX2-equivalent renderer. The framebuffer is a CPU-side validation surface and is not yet connected to an Xbox 360 display backend or a GS local-memory model. Texture fetch, depth/stencil tests, blending, dithering, CLUT handling, local-memory swizzling and full GS cycle accuracy remain future work.
+- GIF PACKED, REGLIST, IMAGE and IMAGE2 payloads are consumed.
+- A+D writes update the addressed GS register; PRE applies the GIFtag PRIM value.
+- BITBLTBUF/TRXPOS/TRXREG/TRXDIR configure host-to-local IMAGE uploads.
+- PSMCT32 and PSMCT24 texture rectangles are uploaded into a 4 MiB linear local-memory approximation.
+- TEX0 and UV feed nearest-neighbour texture sampling for textured triangles and sprites. The first texture functions are MODULATE and DECAL.
+- The software rasterizer handles points, lines, line strips, triangle lists, triangle strips/fans and sprites, and writes to a 640x448 RGBA validation framebuffer.
 
-The VU comparison suite uses pinned PCSX2 source checks and an independent arithmetic reference; it does not launch PCSX2 as a second executable.
+## Arbitration and completion
+
+When the GIF engine becomes idle, the arbiter selects Path 1 before Path 2 before Path 3. The active transfer is non-preemptive through its EOP boundary. Each path has a bounded submission queue and GS service consumes a caller-supplied qword budget. VU1 XGKICK BUSY remains set until the GS consumer acknowledges Path 1 completion; Path 2/3 completion releases their queue records.
+
+## Deliberate limitations
+
+This is not a complete PS2 GS or PCSX2-equivalent renderer. GS local-memory swizzling/page/block layouts, CLUT, indexed textures, mipmaps, bilinear filtering, perspective-correct STQ, depth/stencil, alpha tests, blending, dithering, fog, framebuffer readback and cycle-accurate pixel timing remain future work. The framebuffer is not connected to an Xbox 360 Xenos backend.
+
+The VU arithmetic differential suite checks selected instructions against an independent arithmetic reference and pinned PCSX2 source rules; it does not launch PCSX2 as a second executable.

@@ -75,7 +75,8 @@ int main() {
                    static_cast<unsigned int>(memory.last_unmapped_mmio_address()),
                    static_cast<unsigned int>(memory.mmio_capacity_fault_count()),
                    static_cast<unsigned int>(memory.last_mmio_capacity_fault_address()));
-    xsdk_log_write("VU0/VU1 micro engines initialized; VIF/DMA/GS/CDVD devices remain incomplete");
+    xsdk_log_write("VIF1/DMAC/GIF paths and software GS texture bring-up initialized");
+    xsdk_log_write("GS Xenos display backend, CDVD, SPU2 and IOP are not implemented yet");
 
     return result.instructions != 0U ? 0 : 1;
 }

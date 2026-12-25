@@ -134,8 +134,18 @@ void EeCpu::service_graphics(std::size_t gif_qword_budget) noexcept {
             if (pending != nullptr && pending->id == completed_id)
                 vu1_.complete_xgkick();
         }
+        while (gs_.take_completion(GifPathId::Path2, completed_id)) {}
+        while (gs_.take_completion(GifPathId::Path3, completed_id)) {}
     } catch (...) {
         // Host allocation failures must not unwind through the noexcept EE core.
+    }
+}
+
+std::size_t EeCpu::service_dma(Ps2Memory& memory, std::size_t qword_budget) noexcept {
+    try {
+        return dmac_.service(memory, vif1_, vu1_, gs_, qword_budget);
+    } catch (...) {
+        return 0U;
     }
 }
 
@@ -149,6 +159,8 @@ void EeCpu::reset(std::uint32_t entry_point) noexcept {
     vu0_.reset();
     vu1_.reset();
     gs_.reset();
+    vif1_.reset();
+    dmac_.reset();
     last_instruction_ = 0U;
     last_instruction_pc_ = entry_point;
     fcr31_ = 0x01000001U;
@@ -1751,6 +1763,7 @@ EeStepStatus EeCpu::execute_memory(Ps2Memory& memory, std::uint32_t instruction,
 }
 
 EeStepStatus EeCpu::step(Ps2Memory& memory) noexcept {
+    (void)service_dma(memory, 8U);
     service_graphics(32U);
     if (halted_)
         return EeStepStatus::Halted;
