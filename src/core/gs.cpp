@@ -658,7 +658,8 @@ void GraphicsSynthesizer::plot(int x, int y, std::uint32_t color, std::uint32_t 
 
     const std::size_t framebuffer_index =
         static_cast<std::size_t>(y) * kFramebufferWidth + static_cast<std::size_t>(x);
-    const std::uint32_t fb_base = static_cast<std::uint32_t>(frame & 0x1FFU);
+    // FRAME.FBP is measured in 8 KiB pages; GSOffset uses 256-byte blocks.
+    const std::uint32_t fb_base = static_cast<std::uint32_t>(frame & 0x1FFU) << 5U;
     const std::uint32_t fbw = static_cast<std::uint32_t>((frame >> 16U) & 0x3FU);
     const auto fb_location = gs_detail::pixel_location(
         static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), fb_base, fbw, psm);
@@ -694,7 +695,8 @@ void GraphicsSynthesizer::plot(int x, int y, std::uint32_t color, std::uint32_t 
     bool depth_pass = true;
     const bool depth_enabled = (test & (1ULL << 16U)) != 0U;
     const std::uint32_t zpsm = static_cast<std::uint32_t>((zbuf >> 24U) & 0x0FU);
-    const std::uint32_t zbp = static_cast<std::uint32_t>(zbuf & 0x1FFU);
+    // ZBUF.ZBP is also an 8 KiB page index, not a 256-byte block index.
+    const std::uint32_t zbp = static_cast<std::uint32_t>(zbuf & 0x1FFU) << 5U;
     const auto z_location = gs_detail::pixel_location(static_cast<std::uint32_t>(x),
         static_cast<std::uint32_t>(y), zbp, fbw,
         zpsm == 0U ? 0x30U : zpsm == 1U ? 0x31U : zpsm == 2U ? 0x32U : 0x3AU);

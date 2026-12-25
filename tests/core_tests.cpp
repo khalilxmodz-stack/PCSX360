@@ -1834,18 +1834,14 @@ void test_gs_depth_test_alpha_test_and_blending() {
     pcsx360::GifTransfer depth_first{};
     depth_first.id = 0x558U;
     depth_first.packets = {
-        make_ad_packet({{0x4EU, 1ULL}, {0x47U, (1ULL << 16U) | (3ULL << 17U)}}),
+        make_ad_packet({{0x4EU, 128ULL}, {0x47U, (1ULL << 16U) | (3ULL << 17U)}}),
         make_triangle(3U, 0xFF00FF00U, 100U)
     };
     check(depth_gs.submit(pcsx360::GifPathId::Path1, depth_first),
           "GS accepts depth state and first triangle transfer");
     (void)depth_gs.service(128U);
     const std::uint32_t first_depth_pixel = depth_gs.pixel(120U, 120U);
-    std::cerr << "DEBUG depth-first TEST=0x" << std::hex << depth_gs.register_value(0x47U)
-              << " ZBUF=0x" << depth_gs.register_value(0x4EU)
-              << " FRAME=0x" << depth_gs.register_value(0x4CU)
-              << " pixel=" << first_depth_pixel
-              << std::dec << " fragments=" << depth_gs.counters().fragments << "\\n";
+
     check(first_depth_pixel == 0xFF00FF00U,
           "GS accepts the first fragment when the depth buffer is initially zero");
 
@@ -1862,7 +1858,7 @@ void test_gs_depth_test_alpha_test_and_blending() {
     pcsx360::GifTransfer blend_transfer{};
     blend_transfer.id = 0x559U;
     blend_transfer.packets = {
-        make_ad_packet({{0x42U, 0x44U}}), // (Cs-Cd)*As/128 + Cd.
+        make_ad_packet({{0x4EU, 1ULL << 32U}, {0x42U, 0x44U}}), // ZMSK + (Cs-Cd)*As/128 + Cd.
         make_triangle(3U, 0xFF00FF00U, 100U),
         make_triangle(3U | (1ULL << 6U), 0x400000FFU, 90U)
     };
