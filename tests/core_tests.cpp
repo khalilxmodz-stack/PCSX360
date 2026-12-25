@@ -1831,23 +1831,32 @@ void test_gs_depth_test_alpha_test_and_blending() {
     };
 
     pcsx360::GraphicsSynthesizer depth_gs;
-    pcsx360::GifTransfer depth_transfer{};
-    depth_transfer.id = 0x558U;
-    depth_transfer.packets = {
+    pcsx360::GifTransfer depth_first{};
+    depth_first.id = 0x558U;
+    depth_first.packets = {
         make_ad_packet({{0x4EU, 1ULL}, {0x47U, (1ULL << 16U) | (3ULL << 17U)}}),
-        make_triangle(3U, 0xFF00FF00U, 100U),
-        make_triangle(3U, 0xFFFF0000U, 50U)
+        make_triangle(3U, 0xFF00FF00U, 100U)
     };
-    (void)depth_gs.submit(pcsx360::GifPathId::Path1, depth_transfer);
+    check(depth_gs.submit(pcsx360::GifPathId::Path1, depth_first),
+          "GS accepts depth state and first triangle transfer");
     (void)depth_gs.service(128U);
-    std::cerr << "DEBUG depth TEST=0x" << std::hex << depth_gs.register_value(0x47U)
+    const std::uint32_t first_depth_pixel = depth_gs.pixel(120U, 120U);
+    std::cerr << "DEBUG depth-first TEST=0x" << std::hex << depth_gs.register_value(0x47U)
               << " ZBUF=0x" << depth_gs.register_value(0x4EU)
               << " FRAME=0x" << depth_gs.register_value(0x4CU)
-              << " pixels=" << depth_gs.pixel(100U, 100U) << "," << depth_gs.pixel(110U, 110U)
-              << "," << depth_gs.pixel(120U, 120U) << "," << depth_gs.pixel(130U, 120U)
-              << std::dec << " fragments=" << depth_gs.counters().fragments << "\n";
+              << " pixel=" << first_depth_pixel
+              << std::dec << " fragments=" << depth_gs.counters().fragments << "\\n";
+    check(first_depth_pixel == 0xFF00FF00U,
+          "GS accepts the first fragment when the depth buffer is initially zero");
+
+    pcsx360::GifTransfer depth_second{};
+    depth_second.id = 0x55BU;
+    depth_second.packets = {make_triangle(3U, 0xFFFF0000U, 50U)};
+    check(depth_gs.submit(pcsx360::GifPathId::Path1, depth_second),
+          "GS accepts a second triangle with a smaller Z value");
+    (void)depth_gs.service(128U);
     check(depth_gs.pixel(120U, 120U) == 0xFF00FF00U,
-          "GS GREATER depth test rejects a farther triangle and keeps the nearer surface");
+          "GS GREATER depth test rejects the second triangle behind the stored depth");
 
     pcsx360::GraphicsSynthesizer blend_gs;
     pcsx360::GifTransfer blend_transfer{};
